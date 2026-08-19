@@ -42,6 +42,7 @@ spec 细则见 `milestones/` 下各文件（每个都含显式 Not-in-scope）�
 3. **ADR 先行**：不可逆决策先有 ADR 再动手（见 [docs/adr/](../adr/README.md)）。
 4. **三次法则**：第一次写死，第二次抽接口，第三次才泛化。M4 的抽象由 M1–M3 的真实痛点驱动。
 5. **里程碑流程**：spec → 实现 → tag（`m1-minimal` …）→ retro（学到了什么、与业界实现的差异）。
+6. **讨论结论落盘**：探讨有结论即落盘——架构级进 `docs/adr/`，一般结论进 `docs/decisions/`，范围变更改 milestone spec；落盘 + commit 是讨论结束的一部分（工作流详见根目录 `AGENTS.md`）。跨会话协作：新会话从 `AGENTS.md` 进入，按地图读取 roadmap、当前 spec 与相关决策，不依赖历史对话。
 
 ## 风险清单与对策
 

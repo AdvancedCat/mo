@@ -13,6 +13,7 @@
 | 路径 | 内容 |
 |---|---|
 | [`docs/adr/`](docs/adr/README.md) | 架构决策记录（不可逆决策的背景/决策/备选/后果） |
+| [`docs/decisions/`](docs/decisions/README.md) | 轻量决策日志（一般性结论的落盘位置） |
 | [`docs/plan/roadmap.md`](docs/plan/roadmap.md) | 总路线图：里程碑、贯穿性纪律、风险对策 |
 | [`docs/plan/milestones/`](docs/plan/milestones/) | 每个里程碑的 spec（范围、Not-in-scope、DoD）与 retro |
 | [`docs/notes/reading-list.md`](docs/notes/reading-list.md) | 按里程碑组织的源码阅读与资料清单 |
