@@ -1,6 +1,6 @@
 # ADR-0004：不使用 agent 编排框架
 
-- 状态：Proposed
+- 状态：Accepted（M0 评审通过）
 - 日期：2026-08-19
 
 ## 背景
@@ -21,3 +21,11 @@ mo 的学习目标是看清 harness 本体：tool calling 协议、上下文组�
 - ✅ 完全掌控每个环节，协议层知识扎实。
 - ✅ harness 本体的每个环节都暴露在自有代码里，可对照、可实验。
 - ⚠️ 一些轮子必须自己写（重试、流式解析、消息序列化）——这正是学习目的本身，不算代价。
+
+## 评审记录（M0 · 2026-08-19）
+
+对照验证，结论：**维持原决策，转 Accepted**。证据见 [docs/notes/m0-notes.md](../notes/m0-notes.md)。
+
+- Anthropic《Building Effective Agents》几乎直接背书："start by using LLM APIs directly: many patterns can be implemented in a few lines of code"；最成功团队 "weren't using complex frameworks... building with simple, composable patterns"；框架抽象层 "obscure the underlying prompts and responses, making them harder to debug"。
+- deepseek-harness 与 pi-mono 的 agent 循环语义均为手写，不经过编排框架；Claude Code、Codex CLI 同样直连模型 API。
+- 需记录的辨析：dsh 建立在 Cordis（DI/插件框架）之上且运转良好。**被本 ADR 否决的是 agent 编排抽象**（接管循环与消息组装的框架），而非一切基础设施库；备选方案 2 的边界（只借传输层、不借编排抽象）同样适用于 DI/插件层——M4 若引入插件机制，届时另立 ADR 单独决策。

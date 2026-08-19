@@ -1,6 +1,6 @@
 # ADR-0005：核心循环保持小，能力外挂
 
-- 状态：Proposed
+- 状态：Accepted（M0 评审通过）
 - 日期：2026-08-19
 
 ## 背景
@@ -22,3 +22,12 @@ agent 的本质是一个 while 循环：上下文 → 模型 → 工具调用 �
 - ✅ 核心永远可整体装进脑子，学习与维护成本最低。
 - ✅ 多 preset 形态（minimal / standard）在同一内核上天然成立。
 - ⚠️ 某些特性的实现路径会变绕（必须走"外挂"而非"内联"）——这是刻意选择的约束。
+
+## 评审记录（M0 · 2026-08-19）
+
+对照验证，结论：**维持原决策，转 Accepted**，且警示线必要性被证据强化。证据见 [docs/notes/harness-minimal-loop.md](../notes/harness-minimal-loop.md)。
+
+- 《Building Effective Agents》："Agents... are typically just LLMs using tools based on environmental feedback in a loop... their implementation is often straightforward."
+- pi-mono：核心循环单文件 796 行（含注释与两套工具执行策略）即全部 agent 语义——「一次装进脑子」工程上成立。
+- 反例警示：dsh 循环本体仅 496 行，但 "everything is a plugin" 使同包接缝层膨胀至 713 + 289 行、全仓 ~50 包。**循环本体不等于循环周边**：本 ADR 的度量口径（只算 loop 编排文件）正确，但 M3/M4 引入组合机制时，retro 必须一并报告接缝层增长，防止复杂度从 loop 迁移到接缝后隐身。
+- 「能力外挂」的佐证：Claude Code 2.0 相比 1.x 删掉 MultiEdit 与 LS 工具、系统提示词整体瘦身（lint 强制等段落删除）——工具与提示词在循环外增删，循环不动。

@@ -41,8 +41,8 @@ M0 设计冻结的 DoD 之一：将 0003–0007 全部评审为 Accepted。
 |---|---|---|
 | [0001](0001-use-typescript.md) | 使用 TypeScript 作为实现语言 | Accepted |
 | [0002](0002-thin-cli-kernel-rendering-split.md) | 极简 CLI，内核与渲染分离 | Accepted |
-| [0003](0003-event-log-single-source-of-truth.md) | 事件日志是唯一事实来源 | Proposed |
-| [0004](0004-no-agent-framework.md) | 不使用 agent 编排框架 | Proposed |
-| [0005](0005-small-core-loop.md) | 核心循环保持小，能力外挂 | Proposed |
-| [0006](0006-symmetric-provider-tool-abstraction.md) | Provider 与 Tool 对称抽象 | Proposed |
-| [0007](0007-permission-gate-before-tool-execution.md) | 每个工具执行前必过权限层 | Proposed |
+| [0003](0003-event-log-single-source-of-truth.md) | 事件日志是唯一事实来源 | Accepted |
+| [0004](0004-no-agent-framework.md) | 不使用 agent 编排框架 | Accepted |
+| [0005](0005-small-core-loop.md) | 核心循环保持小，能力外挂 | Accepted |
+| [0006](0006-symmetric-provider-tool-abstraction.md) | Provider 与 Tool 对称抽象 | Accepted |
+| [0007](0007-permission-gate-before-tool-execution.md) | 每个工具执行前必过权限层 | Accepted |
