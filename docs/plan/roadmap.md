@@ -1,0 +1,54 @@
+# 路线图
+
+## 北极星
+
+**这是一个学习工程，不是产品。** 每一层能力只求"理解到位"，不追求生产可用。三层目标，层层递进：
+
+1. 得到一个**能用的** CodeAgent（真实仓库里完成跨文件任务）；
+2. 摸透行业实践（能对照业界主流实现讲清每个设计为什么如此）；
+3. 形成**判断力**：复杂度应该放在模型、prompt 还是 harness——这是本项目最终要回答的问题。
+
+## 目标架构
+
+自上而下五层，M1 起按此分层编写，每层先写最简实现：
+
+```
+┌─ CLI 渲染层（最薄：stdin/stdout + 确认交互）        ← ADR-0002
+├─ Agent Loop（策略层：何时终止/压缩/调度子 agent）     ← ADR-0005
+├─ Context Manager（从事件日志派生消息序列）           ← ADR-0003
+├─ Event Log（append-only，唯一事实来源）★核心         ← ADR-0003
+├─ Tool Registry ←→ Model Provider（对称抽象）          ← ADR-0006
+└─ Sandbox / 权限层（拦截在所有工具执行之前）           ← ADR-0007
+```
+
+## 里程碑总表
+
+| 里程碑 | 主题 | 核心 DoD | 周期 | 状态 |
+|---|---|---|---|---|
+| [M0](milestones/m0-design-freeze.md) | 设计冻结 | ADR-0003~0007 评审为 Accepted；能徒手画出 minimal loop 数据流 | ~1 周 | 🔄 进行中 |
+| [M1](milestones/m1-minimal-agent.md) | Minimal Agent | 真实仓库完成跨多文件任务；全程 trace 落盘；mini-eval 基线 | 1–2 周 | 未开始 |
+| [M2](milestones/m2-observability-and-recovery.md) | 可观测与可恢复 | 杀进程后无损恢复；同 trace 可 replay 复现 | ~2 周 | 未开始 |
+| [M3](milestones/m3-capability-expansion.md) | 能力扩展 | 陌生仓库完成探索型任务；上下文增长可控 | 2–3 周 | 未开始 |
+| [M4](milestones/m4-pluginization.md) | 插件化 | 不改核心代码，纯配置切出 minimal/standard preset | ~2 周 | 未开始 |
+| [M5](milestones/m5-sandbox-and-permissions.md) | 沙箱与权限 | 危险命令被拦截且有审计记录 | 1–2 周 | 未开始 |
+| [M6](milestones/m6-evaluation-loop.md) | 评估闭环 | 能产出"改动 → 通过率"影响报告 | 持续 | 未开始 |
+
+spec 细则见 `milestones/` 下各文件（每个都含显式 Not-in-scope）。
+
+## 贯穿性纪律
+
+1. **评估从 M1 就开始**：维护 5 个固定 mini-eval 任务，每个里程碑收尾必跑。没有它，任何改动都无法证明是进步还是退步。
+2. **狗粮从 M1 开始**：M1 完成后用 mo 开发 mo——agent 项目最真实的测试环境。
+3. **ADR 先行**：不可逆决策先有 ADR 再动手（见 [docs/adr/](../adr/README.md)）。
+4. **三次法则**：第一次写死，第二次抽接口，第三次才泛化。M4 的抽象由 M1–M3 的真实痛点驱动。
+5. **里程碑流程**：spec → 实现 → tag（`m1-minimal` …）→ retro（学到了什么、与业界实现的差异）。
+
+## 风险清单与对策
+
+| 风险 | 对策 |
+|---|---|
+| 过度设计（学习项目头号杀手） | 三次法则 + 每个里程碑显式 Not-in-scope |
+| 无评估盲改 | mini-eval 门禁，从 M1 强制执行 |
+| scope 膨胀成"做产品" | 北极星重读：只求理解到位；spec 冻结范围 |
+| 长期无正反馈导致弃坑 | 每个里程碑都交付能 demo 的东西；周期控制在 1–3 周 |
+| 核心循环腐化 | ADR-0005 的结构性硬约束（M3/M4 的 git diff 验证）+ 300 行警示线 |

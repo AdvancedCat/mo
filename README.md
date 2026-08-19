@@ -1,0 +1,35 @@
+# mo — 一个从 0 到 1 的学习型 CodeAgent
+
+**这不是一个产品，是一次学习工程。** 目标是通过亲手构建一个完整的 CodeAgent，摸透业界主流实现（Claude Code、Codex CLI 等）在 agent harness 上的工程实践，并形成"复杂度应该放在哪里"的第一手判断。
+
+## 设计原则
+
+1. **模型与 harness 严格解耦**。模型是可替换的决策核心，harness 负责环境感知、工具执行与状态维持；换模型不重写 harness。
+2. **事件日志是唯一事实来源**。上下文、会话恢复、回放、评估全部从同一条 append-only 事件流派生（事件溯源）。
+3. **核心循环保持小**。loop 本身几百行就该写完；一切新能力以工具/策略/插件的形式挂在循环外，而不是改循环。
+
+## 文档导航
+
+| 路径 | 内容 |
+|---|---|
+| [`docs/adr/`](docs/adr/README.md) | 架构决策记录（不可逆决策的背景/决策/备选/后果） |
+| [`docs/plan/roadmap.md`](docs/plan/roadmap.md) | 总路线图：里程碑、贯穿性纪律、风险对策 |
+| [`docs/plan/milestones/`](docs/plan/milestones/) | 每个里程碑的 spec（范围、Not-in-scope、DoD）与 retro |
+| [`docs/notes/reading-list.md`](docs/notes/reading-list.md) | 按里程碑组织的源码阅读与资料清单 |
+| [`docs/eval/`](docs/eval/README.md) | 评估纪律、任务集格式、trace 归档规则 |
+
+## 当前状态
+
+**M0 — 设计冻结（进行中）**。代码尚未开始，先冻结架构不变量、建立对 minimal agent loop 的心智模型。
+
+## 管理方式
+
+- **ADR 纪律**：任何"改起来疼"的决策，动手前必须先有 ADR。
+- **里程碑流程**：spec → 实现 → tag（`m1-minimal` …）→ retro 复盘。
+- **评估门禁**：从 M1 起维护 5 个固定 mini-eval 任务，每个里程碑收尾必跑。
+- **三次法则**：第一次写死，第二次抽接口，第三次才泛化。插件化（M4）由前三个里程碑的真实痛点驱动，不凭想象抽象。
+- **狗粮**：M1 完成后，用 mo 开发 mo。
+
+## 技术栈
+
+TypeScript + Node.js（[ADR-0001](docs/adr/0001-use-typescript.md)），极简 CLI、内核渲染分离（[ADR-0002](docs/adr/0002-thin-cli-kernel-rendering-split.md)）。

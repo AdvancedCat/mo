@@ -1,0 +1,12 @@
+node_modules
+dist
+*.log
+
+# agent 运行轨迹：本地保存，索引进 docs/eval/
+traces/
+
+# 模型 API 凭证
+.env
+.env.*
+
+.DS_Store
