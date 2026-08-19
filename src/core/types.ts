@@ -58,8 +58,8 @@ export type StreamChunk =
       type: "block-start";
       index: number;
       blockType: "text" | "tool_use" | "thinking";
-      id?: string;
-      name?: string;
+      id?: string | undefined;
+      name?: string | undefined;
     }
   | { type: "text-delta"; index: number; text: string }
   | { type: "tool-call-delta"; index: number; argumentsDelta: string }
