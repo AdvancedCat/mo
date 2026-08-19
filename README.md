@@ -21,7 +21,7 @@
 
 ## 当前状态
 
-**M0 — 设计冻结（进行中）**。代码尚未开始，先冻结架构不变量、建立对 minimal agent loop 的心智模型。
+**M0 — 设计冻结（已完成，2026-08-19）**：ADR-0003~0007 全部评审为 Accepted，业界调研笔记（deepseek-harness / pi-mono / Claude Code 提示词 / Building Effective Agents）见 [`docs/notes/`](docs/notes/)。下一步 M1 — Minimal Agent，代码从零开始。
 
 ## 管理方式
 

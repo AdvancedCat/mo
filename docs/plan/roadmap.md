@@ -25,7 +25,7 @@
 
 | 里程碑 | 主题 | 核心 DoD | 周期 | 状态 |
 |---|---|---|---|---|
-| [M0](milestones/m0-design-freeze.md) | 设计冻结 | ADR-0003~0007 评审为 Accepted；能徒手画出 minimal loop 数据流 | ~1 周 | 🔄 进行中 |
+| [M0](milestones/m0-design-freeze.md) | 设计冻结 | ADR-0003~0007 评审为 Accepted；能徒手画出 minimal loop 数据流 | ~1 周 | ✅ 已完成 |
 | [M1](milestones/m1-minimal-agent.md) | Minimal Agent | 真实仓库完成跨多文件任务；全程 trace 落盘；mini-eval 基线 | 1–2 周 | 未开始 |
 | [M2](milestones/m2-observability-and-recovery.md) | 可观测与可恢复 | 杀进程后无损恢复；同 trace 可 replay 复现 | ~2 周 | 未开始 |
 | [M3](milestones/m3-capability-expansion.md) | 能力扩展 | 陌生仓库完成探索型任务；上下文增长可控 | 2–3 周 | 未开始 |
