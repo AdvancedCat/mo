@@ -224,8 +224,17 @@ export class AnthropicCompatProvider implements ModelProvider {
           yield { type: "block-end", index: payload.index ?? 0 };
         } else if (type === "message_delta") {
           if (payload.delta?.stop_reason) stopReason = payload.delta.stop_reason;
-          const output = payload.usage?.output_tokens;
-          if (output !== undefined) yield { type: "usage", usage: { outputTokens: output } };
+          // GLM 端点：message_start 的 input_tokens 恒为 0，真实 token 数在 message_delta
+          const usage = payload.usage;
+          if (usage) {
+            yield {
+              type: "usage",
+              usage: {
+                ...(usage.input_tokens !== undefined ? { inputTokens: usage.input_tokens } : {}),
+                ...(usage.output_tokens !== undefined ? { outputTokens: usage.output_tokens } : {}),
+              },
+            };
+          }
         } else if (type === "message_stop") {
           yield { type: "finish", reason: normalizeStopReason(stopReason) };
           return;

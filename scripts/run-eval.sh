@@ -49,7 +49,7 @@ for task_dir in "${TASK_DIRS[@]}"; do
   watchdog=$!
   wait "$mo_pid" 2>/dev/null
   mo_exit=$?
-  kill "$watchdog" 2>/dev/null
+  { kill "$watchdog" 2>/dev/null && wait "$watchdog" 2>/dev/null; }
   elapsed=$(( $(date +%s) - start ))
 
   if bash "$work/verify.sh" >"$work/verify.log" 2>&1; then
@@ -81,7 +81,7 @@ PY
   echo "    └─ $verdict (${elapsed}s, in=${tin} out=${tout} calls=${tcall})"
   # 保留失败任务的现场便于排查；成功的不留（trace 已存档）
   if [ "$verdict" = "FAIL" ]; then
-    echo "    （现场保留：$work）"
+    echo "    （现场保留：${work}）"
   else
     rm -rf "$work"
   fi

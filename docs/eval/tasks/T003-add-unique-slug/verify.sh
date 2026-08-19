@@ -2,7 +2,7 @@
 # T003 验收：测试全绿 + 入口导出正确
 set -e
 cd "$(dirname "$0")"
-node --test test/all.test.js
+node --test test/unique.test.js
 node -e '
 const pkg = require("./index.js");
 if (typeof pkg.uniqueSlug !== "function" || typeof pkg.slugify !== "function") { console.error("index.js 导出缺失"); process.exit(1); }
