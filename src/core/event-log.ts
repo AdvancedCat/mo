@@ -38,9 +38,11 @@ export class EventLog {
     return event;
   }
 
-  /** 瞬态事件：不落盘，只广播 */
-  broadcast(type: string, data: unknown): void {
-    this.notify(this.makeEvent(type, data));
+  /** 瞬态事件：不落盘，只广播。返回信封（含 seq）供派生关系引用 */
+  broadcast(type: string, data: unknown): EventEnvelope {
+    const event = this.makeEvent(type, data);
+    this.notify(event);
+    return event;
   }
 
   persisted(): readonly EventEnvelope[] {

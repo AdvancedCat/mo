@@ -1,0 +1,165 @@
+/**
+ * 核心 agent loop——整个系统唯一的 while（ADR-0005：一次能装进脑子，300 行警示线）。
+ *
+ * 机制只有四个（M0 笔记结论）：消息派生、流式调用、工具执行回填、事件入日志；
+ * 其余一切（权限、渲染、provider、工具）都是外挂在循环外的件，本文件只认接口：
+ *   - ModelProvider / Tool / PermissionGate 接口（ADR-0006 对称抽象）
+ *   - EventLog（append-only 事件日志，ADR-0003 唯一事实来源）
+ * 不 import 任何实现细节。
+ *
+ * 终止条件（M0 清单）：无 tool_use 正常终止 / max-iterations / abort / provider 错误耗尽。
+ */
+import { BlockAssembler } from "./block-assembler.ts";
+import { deriveMessages } from "./derive.ts";
+import type { EventLog } from "./event-log.ts";
+import type { AssistantMessageData, StopReason, ToolUseBlock, TurnEndReason } from "./types.ts";
+import type { GenerateRequest, ModelProvider, ToolSchema } from "../provider/types.ts";
+import type { Tool } from "../tools/types.ts";
+import type { PermissionGate } from "../permissions/gate.ts";
+
+export interface LoopDeps {
+  log: EventLog;
+  provider: ModelProvider;
+  tools: Tool[];
+  gate: PermissionGate;
+  systemPrompt: string;
+  /** 一次 runTurn 内模型调用的兜底上限（stopping condition，默认 40） */
+  maxIterations?: number;
+  maxTokens?: number;
+}
+
+/** 执行一个回合：从 user 消息已在日志里开始，到 turn 结束为止 */
+export async function runTurn(deps: LoopDeps, signal: AbortSignal): Promise<TurnEndReason> {
+  const { log, provider, tools, gate } = deps;
+  const maxIterations = deps.maxIterations ?? 40;
+  const toolSchemas: ToolSchema[] = tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }));
+
+  log.append("turn/start", {});
+
+  for (let iteration = 1; ; iteration++) {
+    if (signal.aborted) return endTurn(log, "aborted");
+    if (iteration > maxIterations) return endTurn(log, "max-iterations");
+
+    // ① 消息序列从事件日志派生（唯一派生路径，不是独立存储）
+    const messages = deriveMessages(log.persisted());
+
+    // ② 流式调用；chunk 只广播（渲染层实时显示），seq 记录派生关系
+    const assembler = new BlockAssembler();
+    const chunkSeqs: number[] = [];
+    try {
+      const request: GenerateRequest = {
+        system: deps.systemPrompt,
+        messages,
+        tools: toolSchemas,
+        maxTokens: deps.maxTokens ?? 8192,
+        signal,
+      };
+      for await (const chunk of provider.stream(request)) {
+        signal.throwIfAborted(); // 不全信 provider 的 abort 语义，循环自己兜一道（dsh 同款防线）
+        chunkSeqs.push(log.broadcast("assistant/chunk", chunk).seq);
+        assembler.push(chunk);
+      }
+    } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return endTurn(log, "aborted");
+      }
+      // ③ provider 错误（provider 内部已重试耗尽）：入日志、终止本回合
+      log.append("agent/error", { stage: "provider", message: String(err instanceof Error ? err.message : err) });
+      return endTurn(log, "error");
+    }
+
+    // ④ 组装 assistant 消息入日志（message 级粒度，ADR-0003 落地修正 1）
+    const stopReason: StopReason = assembler.stopReason;
+    const content = assembler.blocks();
+    log.append("assistant/message", {
+      message: { role: "assistant", content },
+      usage: assembler.usage,
+      stopReason,
+      sourceEventSeqs: chunkSeqs,
+    } satisfies AssistantMessageData);
+
+    const toolUses = content.filter((block): block is ToolUseBlock => block.type === "tool_use");
+    if (toolUses.length === 0) return endTurn(log, "completed");
+
+    // ⑤ 逐个执行工具（M1 串行），结果回填
+    for (const use of toolUses) {
+      await executeToolCall(deps, use, stopReason, signal);
+    }
+    // 下一跳；模型看到结果后决定继续调用还是给最终回答
+  }
+}
+
+async function executeToolCall(
+  deps: LoopDeps,
+  use: ToolUseBlock,
+  stopReason: StopReason,
+  signal: AbortSignal,
+): Promise<void> {
+  const { log, gate, tools } = deps;
+
+  const writeResult = (content: string, isError: boolean, durationMs = 0) => {
+    log.append("tool/result", { callId: use.id, toolName: use.name, content, isError, durationMs });
+  };
+
+  // pi 规则：截断消息（max_tokens）里的 tool call 一律不执行，坏参数同理——回喂可自纠错的错误
+  if (use.inputError) {
+    writeResult(`Tool call not executed: invalid arguments. ${use.inputError}. Re-issue the call with valid JSON arguments.`, true);
+    return;
+  }
+  if (stopReason === "max_tokens") {
+    writeResult(
+      "Tool call not executed: the assistant message was truncated (stop_reason=max_tokens) before this call was complete. Re-issue the call.",
+      true,
+    );
+    return;
+  }
+
+  // 权限门禁（ADR-0007）：请求与决策都入日志（审计即 traceability）
+  const inputPreview = JSON.stringify(use.input).slice(0, 200);
+  log.append("permission/request", { callId: use.id, toolName: use.name, inputPreview });
+  let decision: Awaited<ReturnType<PermissionGate["request"]>>;
+  try {
+    decision = await gate.request({ toolName: use.name, inputPreview });
+  } catch (err) {
+    decision = { kind: "deny", reason: `approval channel failed: ${String(err)}` }; // fail-closed
+  }
+  log.append("permission/decision", {
+    callId: use.id,
+    decision: decision.kind,
+    auto: decision.kind === "allow" && decision.auto === true,
+    ...(decision.kind === "deny" ? { reason: decision.reason } : {}),
+  });
+
+  if (decision.kind === "deny") {
+    // deny 文案面向模型（ADR-0007 评审吸收）：模型看得懂才可能改道
+    writeResult(`the user rejected tool "${use.name}" (${decision.reason})`, true);
+    return;
+  }
+
+  const tool = tools.find((t) => t.name === use.name);
+  if (!tool) {
+    writeResult(
+      `Unknown tool "${use.name}". Available tools: ${tools.map((t) => t.name).join(", ")}.`,
+      true,
+    );
+    return;
+  }
+
+  const started = Date.now();
+  try {
+    const output = await tool.invoke(use.input, { signal });
+    writeResult(output.content, output.isError === true, Date.now() - started);
+  } catch (err) {
+    // 工具内部异常兜底：也作为错误结果回喂，不让循环崩溃
+    writeResult(`Tool "${use.name}" crashed: ${String(err)}`, true, Date.now() - started);
+  }
+}
+
+function endTurn(log: EventLog, reason: TurnEndReason): TurnEndReason {
+  log.append("turn/end", { reason });
+  return reason;
+}
