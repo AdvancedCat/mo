@@ -21,7 +21,7 @@
 
 ## 当前状态
 
-**M0 — 设计冻结（已完成，2026-08-19）**：ADR-0003~0007 全部评审为 Accepted，业界调研笔记（deepseek-harness / pi-mono / Claude Code 提示词 / Building Effective Agents）见 [`docs/notes/`](docs/notes/)。下一步 M1 — Minimal Agent，代码从零开始。
+**M1 — Minimal Agent（已完成，2026-08-19）**：165 行核心循环 + bash/str_replace_editor 两工具 + 手写 SSE 流式解析（GLM Anthropic 端点）+ 权限门禁 + trace 落盘。mini-eval 基线 **5/5**（[docs/eval/runs/](docs/eval/runs/)），狗粮第一口已完成（mo 重构了自身的参数解析模块，0 干预）。用法：`npm run mo`（REPL）/ `npm run mo -- -p "<任务>" --yes`。下一步 M2 — 可观测与可恢复。
 
 ## 管理方式
 
