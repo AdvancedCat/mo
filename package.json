@@ -1,0 +1,22 @@
+{
+  "name": "mo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "学习型 CodeAgent——目标是摸透 agent harness 的工程实践（见 docs/）",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "mo": "tsx src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "eval": "bash scripts/run-eval.sh"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
