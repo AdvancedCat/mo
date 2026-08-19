@@ -76,7 +76,7 @@ const USAGE = `mo — minimal coding agent（学习项目）
   --yes              所有工具自动放行（权限决策仍入 trace）
   --model <id>       模型 id（默认取 MO_MODEL，再默认 ${DEFAULT_MODEL}）
   --base-url <url>   API 端点（默认取 MO_BASE_URL，再默认 GLM Anthropic 兼容端点）
-  --api-key <key>    API key（默认取 MO_API_KEY / ANTHROPIC_API_KEY）
+  --api-key <key>    API key（默认取 MO_API_KEY / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY）
   --trace <file>     trace 文件路径（默认 <cwd>/traces/<sessionId>.jsonl）
 环境变量：MO_API_KEY / MO_BASE_URL / MO_MODEL
 `;
@@ -84,7 +84,7 @@ const USAGE = `mo — minimal coding agent（学习项目）
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const cwd = process.cwd();
-  const apiKey = args.apiKey ?? process.env.MO_API_KEY ?? process.env.ANTHROPIC_API_KEY;
+  const apiKey = args.apiKey ?? process.env.MO_API_KEY ?? process.env.ANTHROPIC_AUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     process.stderr.write("缺少 API key：设置 MO_API_KEY（或 ANTHROPIC_API_KEY），或用 --api-key 传入\n");
     process.exit(2);

@@ -164,7 +164,9 @@ export class AnthropicCompatProvider implements ModelProvider {
           method: "POST",
           headers: {
             "content-type": "application/json",
+            // GLM Anthropic 兼容端点两种鉴权头都接受；都带上，兼容 MO_API_KEY 与 ANTHROPIC_AUTH_TOKEN 来源
             "x-api-key": this.config.apiKey,
+            "authorization": `Bearer ${this.config.apiKey}`,
             "anthropic-version": "2023-06-01",
           },
           body: JSON.stringify(body),
