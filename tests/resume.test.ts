@@ -1,0 +1,187 @@
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EventLog } from "../src/core/event-log.ts";
+import { forkToFile, resumeSession } from "../src/core/resume.ts";
+import { deriveMessages } from "../src/core/derive.ts";
+import type { AssistantMessageData, EventEnvelope } from "../src/core/types.ts";
+
+/** 构造一条带尾部中断形态的事件流并落盘，返回文件路径与关键 seq */
+function writeKilledSession(dir: string, variant: "unknown" | "not-started" | "clean"): string {
+  const file = join(dir, "killed.jsonl");
+  const log = new EventLog(file);
+  log.append("session/start", { sessionId: "s-orig", provider: "p", model: "m", cwd: "/tmp", mode: "repl", systemPrompt: "ORIGINAL PROMPT" });
+  log.append("user/message", { message: { role: "user", content: "跑个任务" } });
+  log.append("assistant/message", {
+    message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash", input: { command: "npm test" } }] },
+    usage: { inputTokens: 10, outputTokens: 5 },
+    stopReason: "tool_use",
+    sourceEventSeqs: [],
+  } satisfies AssistantMessageData);
+  log.append("permission/request", { callId: "t1", toolName: "bash", inputPreview: "npm test" });
+  log.append("permission/decision", { callId: "t1", decision: "allow", auto: true });
+  if (variant === "unknown") {
+    log.append("tool/started", { callId: "t1", toolName: "bash", input: { command: "npm test" } });
+    // kill -9 发生在这里：副作用窗口内，无 tool/result
+  }
+  if (variant === "clean") {
+    log.append("tool/started", { callId: "t1", toolName: "bash", input: { command: "npm test" } });
+    log.append("tool/result", { callId: "t1", toolName: "bash", content: "ok", isError: false, durationMs: 5 });
+    log.append("turn/end", { reason: "completed" });
+  }
+  // not-started：连 started 都没有（kill 发生在执行前）
+  return file;
+}
+
+describe("resumeSession（M2 恢复）", () => {
+  it("未知结果窗口：合成 origin=unknown 的 result，state/reset、context/inject、session/resume 全入流", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-resume-"));
+    try {
+      const file = writeKilledSession(dir, "unknown");
+      const log = new EventLog(file, { load: true });
+      const outcome = resumeSession(log, { reason: "resume" });
+
+      expect(outcome.originalSessionId).toBe("s-orig");
+      expect(outcome.systemPrompt).toBe("ORIGINAL PROMPT");
+      expect(outcome.unknownResults).toEqual(["t1"]);
+      expect(outcome.notStartedResults).toEqual([]);
+
+      // 合成的 result 落在事实层：区分「结果未知」并引导验证副作用
+      const synth = log.persisted().find((e) => e.type === "tool/result")!;
+      expect(synth.data).toMatchObject({ callId: "t1", isError: true, origin: "unknown" });
+      expect((synth.data as { content: string }).content).toContain("MAY OR MAY NOT");
+      expect((synth.data as { content: string }).content).toContain("npm test");
+
+      // 状态重置如实记录
+      const resets = log.persisted().filter((e) => e.type === "state/reset");
+      expect(resets.map((e) => (e.data as { scope: string }).scope)).toEqual(["bash-shell", "editor-viewedFiles"]);
+
+      // session/resume 审计标记
+      const resume = log.persisted().find((e) => e.type === "session/resume")!;
+      expect(resume.data).toMatchObject({ originalSessionId: "s-orig", unknownResults: 1 });
+
+      // derive：配对完整、恢复说明对模型可见（user 消息）
+      const messages = deriveMessages(log.persisted());
+      const toolResults = messages.flatMap((m) => (typeof m.content === "string" ? [] : m.content)).filter((b) => b.type === "tool_result");
+      expect(toolResults).toHaveLength(1);
+      const last = messages.at(-1)!;
+      expect(last.role).toBe("user");
+      expect(last.content).toEqual(expect.stringContaining("resumed from the event log"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("未开始窗口：合成 origin=cancelled 的「未执行」result（与 unknown 明确区分）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-resume2-"));
+    try {
+      const file = writeKilledSession(dir, "not-started");
+      const log = new EventLog(file, { load: true });
+      const outcome = resumeSession(log, { reason: "resume" });
+
+      expect(outcome.unknownResults).toEqual([]);
+      expect(outcome.notStartedResults).toEqual(["t1"]);
+      const synth = log.persisted().find((e) => e.type === "tool/result")!;
+      expect(synth.data).toMatchObject({ origin: "cancelled" });
+      expect((synth.data as { content: string }).content).toContain("not executed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("干净收尾的流：不合成任何 result，仍注入恢复说明与状态重置", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-resume3-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      const log = new EventLog(file, { load: true });
+      const outcome = resumeSession(log, { reason: "resume" });
+      expect(outcome.unknownResults).toEqual([]);
+      expect(outcome.notStartedResults).toEqual([]);
+      // 原有的 result 不被覆盖，也没有新增合成
+      const results = log.persisted().filter((e) => e.type === "tool/result");
+      expect(results).toHaveLength(1);
+      expect((results[0]!.data as { content: string }).content).toBe("ok");
+      // 恢复说明不提及 unknown 段落
+      const inject = log.persisted().find((e) => e.type === "context/inject")!;
+      expect((inject.data as { text: string }).text).not.toContain("UNKNOWN");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("恢复后继续 append：seq 连续、同一条流（落盘往返）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-resume4-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      const log = new EventLog(file, { load: true });
+      resumeSession(log, { reason: "resume" });
+      const n = log.persisted().length;
+      const next = log.append("user/message", { message: { role: "user", content: "继续" } });
+      expect(next.seq).toBeGreaterThan(log.persisted()[n - 2]!.seq);
+
+      // 再加载一次：两次恢复的事件都在流里，且第二次恢复可见第一次的 session/resume
+      const log2 = new EventLog(file, { load: true });
+      expect(log2.persisted().filter((e) => e.type === "session/resume")).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("forkToFile（M2 分叉）", () => {
+  it("整条流拷贝（--at 缺省）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-fork-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      const target = join(dir, "fork.jsonl");
+      const copied = forkToFile(file, target);
+      expect(copied).toBeGreaterThan(0);
+      const log = new EventLog(target, { load: true });
+      expect(log.persisted().at(-1)!.type).toBe("turn/end");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("--at 截断：保留 seq <= at 的前缀，session/fork 记录切点", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-fork2-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      // 找 assistant/message 的 seq 作为切点
+      const log0 = new EventLog(file, { load: true });
+      const assistant = log0.persisted().find((e) => e.type === "assistant/message")!;
+      const cut = assistant.seq;
+
+      const target = join(dir, "fork.jsonl");
+      forkToFile(file, target, cut);
+      const log = new EventLog(target, { load: true });
+      // 前缀止于切点
+      expect(log.persisted().at(-1)!.seq).toBe(cut);
+
+      const outcome = resumeSession(log, { reason: "fork", forkAtSeq: cut });
+      expect(outcome.systemPrompt).toBe("ORIGINAL PROMPT");
+      const forkEvent = log.persisted().find((e) => e.type === "session/fork")!;
+      expect(forkEvent.data).toMatchObject({ forkedFromSessionId: "s-orig", atSeq: cut });
+
+      // 切点切在 tool_use 之后：derive 配对守卫兜底（fork 未开始 → 派生层占位）
+      const messages = deriveMessages(log.persisted());
+      const blocks = messages.flatMap((m) => (typeof m.content === "string" ? [] : m.content));
+      expect(blocks.filter((b) => b.type === "tool_use")).toHaveLength(1);
+      expect(blocks.filter((b) => b.type === "tool_result")).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("--at 小于首事件 seq：拒绝（空前缀）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-fork3-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      const target = join(dir, "fork.jsonl");
+      expect(() => forkToFile(file, target, 0)).toThrow(/前缀为空/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

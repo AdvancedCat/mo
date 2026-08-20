@@ -4,14 +4,20 @@
  * 投影规则：
  * - user/message → 一条 user 消息
  * - assistant/message → 一条 assistant 消息
+ * - context/inject → 一条 user 消息（恢复提示等系统注入，对模型可见；M2）
  * - 连续的 tool/result → 折叠成一条 user 消息（tool_result 块挂 user 角色，Anthropic 风格），
  *   顺序 = 事件顺序 = 模型请求顺序
+ * - compaction/end（M2）：投影替换——最后一次压缩决定当前形态：seq <= cutSeq 的可见事件
+ *   跳过、摘要消息顶在最前（更早的压缩效应已融入最后一次的摘要输入，无需逐次重放）。
+ *   被丢弃的事件仍留在日志里（可审计——DoD 3），即 dsh 的 surfaceOp: replace 语义。
  * - 配对守卫：最后一条 assistant 消息里若有 tool_use 没等到对应 result（进程被杀、日志截断），
  *   合成 isError 的占位 result——保持「每个 tool_use 必有 tool_result」的协议不变量，
  *   否则下一次请求直接被 API 4xx 拒掉。
  */
 import type {
   AssistantMessageData,
+  CompactionEndData,
+  ContextInjectData,
   EventEnvelope,
   Message,
   ToolResultBlock,
@@ -19,9 +25,26 @@ import type {
   UserMessageData,
 } from "./types.ts";
 
+/** 流中最后一次 compaction/end（若有）——决定当前投影的替换形态 */
+function lastCompaction(events: readonly EventEnvelope[]): { cutSeq: number; summary: string } | null {
+  let last: { cutSeq: number; summary: string } | null = null;
+  for (const event of events) {
+    if (event.type === "compaction/end") {
+      const d = event.data as CompactionEndData;
+      last = { cutSeq: d.cutSeq, summary: d.summary };
+    }
+  }
+  return last;
+}
+
 export function deriveMessages(events: readonly EventEnvelope[]): Message[] {
+  const compaction = lastCompaction(events);
   const messages: Message[] = [];
   const pendingResults: ToolResultBlock[] = [];
+
+  if (compaction) {
+    messages.push({ role: "user", content: compaction.summary });
+  }
 
   const flushResults = () => {
     if (pendingResults.length > 0) {
@@ -30,7 +53,9 @@ export function deriveMessages(events: readonly EventEnvelope[]): Message[] {
     }
   };
 
-  for (const event of events) {
+  // 无压缩：全量投影；有压缩：只投影 cut 之后的（保留区），更早的由摘要顶替
+  const effective = compaction ? events.filter((e) => e.seq > compaction.cutSeq) : events;
+  for (const event of effective) {
     switch (event.type) {
       case "user/message": {
         flushResults();
@@ -41,7 +66,13 @@ export function deriveMessages(events: readonly EventEnvelope[]): Message[] {
       case "assistant/message": {
         flushResults();
         const { message } = event.data as AssistantMessageData;
-        messages.push({ role: "assistant", content: message.content });
+        messages.push({ role: message.role, content: message.content });
+        break;
+      }
+      case "context/inject": {
+        flushResults();
+        const { text } = event.data as ContextInjectData;
+        messages.push({ role: "user", content: text });
         break;
       }
       case "tool/result": {
@@ -51,7 +82,7 @@ export function deriveMessages(events: readonly EventEnvelope[]): Message[] {
         break;
       }
       default:
-        break; // session/start、permission/*、turn/* 等对模型不可见
+        break; // session/*、permission/*、turn/*、tool/started、state/reset、compaction/* 对模型不可见
     }
   }
   flushResults();

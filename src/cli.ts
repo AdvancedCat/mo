@@ -10,6 +10,7 @@ import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
+import { forkToFile, resumeSession } from "./core/resume.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { PersistentBashTool } from "./tools/bash.ts";
@@ -68,15 +69,39 @@ async function main(): Promise<void> {
   const model = args.model ?? process.env.MO_MODEL ?? DEFAULT_MODEL;
 
   const sessionId = `${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
-  const traceFile = args.traceFile
-    ? resolve(args.traceFile)
-    : (() => {
-        mkdirSync(join(cwd, "traces"), { recursive: true });
-        return join(cwd, "traces", `${sessionId}.jsonl`);
-      })();
+  mkdirSync(join(cwd, "traces"), { recursive: true });
 
-  // 装配（依赖全部在此注入，内核零感知）
-  const log = new EventLog(traceFile);
+  // 装配（依赖全部在此注入，内核零感知）。
+  // resume/fork 共用 EventLog({load:true}) 启动路径（M2），systemPrompt 沿用流中
+  // session/start 落盘的版本（日志=事实：重新生成会让日期等会话期信息与记录不一致）
+  let traceFile: string;
+  let log: EventLog;
+  let systemPrompt: string;
+  let resumeBanner = "";
+  if (args.resumeFile) {
+    traceFile = resolve(args.resumeFile);
+    log = new EventLog(traceFile, { load: true });
+    const outcome = resumeSession(log, { reason: "resume" });
+    systemPrompt = outcome.systemPrompt;
+    resumeBanner = `已恢复会话 ${outcome.originalSessionId} · 加载 ${outcome.eventsLoaded} 事件` +
+      (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "");
+  } else if (args.forkFile) {
+    const source = resolve(args.forkFile);
+    traceFile = args.traceFile ? resolve(args.traceFile) : join(cwd, "traces", `${sessionId}.jsonl`);
+    const copied = forkToFile(source, traceFile, args.forkAt);
+    log = new EventLog(traceFile, { load: true });
+    const outcome = resumeSession(log, { reason: "fork", ...(args.forkAt !== undefined ? { forkAtSeq: args.forkAt } : {}) });
+    systemPrompt = outcome.systemPrompt;
+    resumeBanner = `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件）`;
+  } else {
+    traceFile = args.traceFile
+      ? resolve(args.traceFile)
+      : join(cwd, "traces", `${sessionId}.jsonl`);
+    log = new EventLog(traceFile);
+    systemPrompt = buildSystemPrompt(cwd, model);
+  }
+  const mode = args.prompt !== undefined ? "print" : "repl";
+
   // 全进程唯一的 readline 接口：REPL 提问与权限确认共用（一个 stdin 只能挂一个
   // readline，否则两个接口都回显，按键出现两遍——见 render/cli.ts 文件头注释）
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -85,10 +110,10 @@ async function main(): Promise<void> {
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
   const tools = [new PersistentBashTool({ cwd }), new StrReplaceEditorTool({ cwd })];
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
-  const systemPrompt = buildSystemPrompt(cwd, model);
-  const mode = args.prompt !== undefined ? "print" : "repl";
 
-  startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt });
+  if (!args.resumeFile && !args.forkFile) {
+    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt });
+  }
 
   let turnController: AbortController | null = null;
   const onInterrupt = () => {
@@ -125,6 +150,7 @@ async function main(): Promise<void> {
 
   // REPL：异步提问循环（与权限确认共用同一个 rl，串行无争用）
   process.stdout.write(`mo 已启动 · ${model} · trace: ${traceFile}\n（/exit 或 Ctrl-D 退出 · Ctrl-C 中止当前回合）\n`);
+  if (resumeBanner) process.stdout.write(`${resumeBanner}\n`);
   for (;;) {
     let text: string;
     try {
