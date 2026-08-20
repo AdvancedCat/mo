@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
@@ -21,6 +21,22 @@ import { parseArgs, UnknownArgError, USAGE, type CliArgs } from "./args.ts";
 import { loadDotEnv } from "./env.ts";
 
 const DEFAULT_MODEL = "glm-5.3";
+
+/** 会话启动事件（独立成函数供测试钉住契约：systemPrompt 必须全文入流——M2 replay 的必要条件，
+ *  这里的字段缺失曾在自查中真实发生过，靠测试防回归） */
+export function startSession(
+  log: EventLog,
+  info: { sessionId: string; providerName: string; model: string; cwd: string; mode: "repl" | "print"; systemPrompt: string },
+): void {
+  log.append("session/start", {
+    sessionId: info.sessionId,
+    provider: info.providerName,
+    model: info.model,
+    cwd: info.cwd,
+    mode: info.mode,
+    systemPrompt: info.systemPrompt,
+  });
+}
 
 async function main(): Promise<void> {
   const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
@@ -72,7 +88,7 @@ async function main(): Promise<void> {
   const systemPrompt = buildSystemPrompt(cwd, model);
   const mode = args.prompt !== undefined ? "print" : "repl";
 
-  log.append("session/start", { sessionId, provider: provider.name, model, cwd, mode, systemPrompt });
+  startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt });
 
   let turnController: AbortController | null = null;
   const onInterrupt = () => {
@@ -128,7 +144,12 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  process.stderr.write(`致命错误：${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
-  process.exit(1);
-});
+// 仅直执行时跑 main（测试 import 本模块时 argv[1] 不是 cli.ts，不触发装配与进程退出）
+const invokedDirectly =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (invokedDirectly) {
+  main().catch((err) => {
+    process.stderr.write(`致命错误：${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+    process.exit(1);
+  });
+}

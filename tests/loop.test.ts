@@ -196,6 +196,90 @@ describe("runTurn", () => {
     expect(log.persisted().some((e) => e.type === "assistant/message")).toBe(false);
   });
 
+  it("systemPrompt 原样传给每一次模型请求（session/start 落盘的另一半契约）", async () => {
+    const provider = new ScriptedProvider([chunksForToolUse("c1", "echo_tool", {}), chunksForText("done")]);
+    const { deps } = makeDeps(provider, [echoTool()]);
+    await runTurn(deps, new AbortController().signal);
+    expect(provider.calls.length).toBe(2);
+    for (const call of provider.calls) expect(call.system).toBe("test system");
+  });
+
+  it("gate 等待时 abort：turn aborted、工具不执行、cancelled result 回喂（不是「用户拒绝」）", async () => {
+    const controller = new AbortController();
+    // 模拟 CliGate 行为：提问挂起，signal abort 时以 deny 收场
+    const gate: PermissionGate = {
+      request(_info, signal) {
+        return new Promise((resolve) =>
+          signal?.addEventListener(
+            "abort",
+            () => resolve({ kind: "deny", reason: "the turn was aborted while waiting for approval" }),
+            { once: true },
+          ),
+        );
+      },
+    };
+    let invoked = 0;
+    const provider = new ScriptedProvider([chunksForToolUse("c1", "echo_tool", {})]);
+    const { deps, log } = makeDeps(provider, [echoTool(() => { invoked += 1; return { content: "ran" }; })], gate);
+
+    const pending = runTurn(deps, controller.signal);
+    setTimeout(() => controller.abort(), 5); // 权限等待挂起期间触发取消
+    const reason = await pending;
+
+    expect(reason).toBe("aborted");
+    expect(invoked).toBe(0);
+    const result = log.persisted().find((e) => e.type === "tool/result")!;
+    expect(result.data).toMatchObject({
+      callId: "c1",
+      isError: true,
+      content: expect.stringContaining("aborted"),
+    });
+    expect((result.data as { content: string }).content).not.toContain("rejected");
+  });
+
+  it("abort 后不得执行后续工具：剩余调用落盘 cancelled result，配对完整", async () => {
+    const controller = new AbortController();
+    // AutoGate 语义：无视 signal，被 abort 后仍返回 allow——正是穿透场景
+    const gate: PermissionGate = {
+      async request() {
+        controller.abort();
+        return { kind: "allow", auto: true };
+      },
+    };
+    let invoked = 0;
+    const tool = echoTool(() => { invoked += 1; return { content: "ran" }; });
+    // 一条 assistant 消息携带两个 tool_use：第一个调用期间 abort，第二个不得再执行
+    const twoUses: StreamChunk[] = [
+      { type: "block-start", index: 0, blockType: "tool_use", id: "c1", name: "echo_tool" },
+      { type: "tool-call-delta", index: 0, argumentsDelta: '{"a":1}' },
+      { type: "block-end", index: 0 },
+      { type: "block-start", index: 1, blockType: "tool_use", id: "c2", name: "echo_tool" },
+      { type: "tool-call-delta", index: 1, argumentsDelta: '{"a":2}' },
+      { type: "block-end", index: 1 },
+      { type: "finish", reason: "tool_use" },
+    ];
+    const provider = new ScriptedProvider([twoUses]);
+    const { deps, log } = makeDeps(provider, [tool], gate);
+
+    const reason = await runTurn(deps, controller.signal);
+
+    expect(reason).toBe("aborted");
+    expect(invoked).toBe(0); // 两个调用都没执行
+    // 每个 tool_use 都有 result（协议配对不变量），且都是 cancelled
+    const results = log.persisted().filter((e) => e.type === "tool/result");
+    expect(results.map((e) => (e.data as { callId: string }).callId)).toEqual(["c1", "c2"]);
+    for (const r of results) {
+      expect((r.data as { isError: boolean }).isError).toBe(true);
+      expect((r.data as { content: string }).content).toContain("aborted");
+    }
+    // 第二个调用在取消后连权限请求都不应发出
+    expect(log.persisted().filter((e) => e.type === "permission/request").length).toBe(1);
+    // derive 出的消息配对无缺（真实 result 回填，不依赖 repair 兜底）
+    const last = deriveMessages(log.persisted()).at(-1)!;
+    expect(last.role).toBe("user");
+    expect(last.content).toHaveLength(2);
+  });
+
   it("工具抛异常：兜底为 isError 结果，循环不崩", async () => {
     const crashingTool: Tool = {
       name: "echo_tool",

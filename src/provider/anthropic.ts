@@ -14,7 +14,6 @@ export interface AnthropicProviderConfig {
   apiKey: string;
   baseUrl: string; // 形如 https://open.bigmodel.cn/api/anthropic
   model: string;
-  maxTokens?: number;
   maxRetries?: number; // 默认 3
 }
 
@@ -128,7 +127,8 @@ export class AnthropicCompatProvider implements ModelProvider {
   async *stream(request: GenerateRequest): AsyncGenerator<StreamChunk> {
     const body = {
       model: this.config.model,
-      max_tokens: this.config.maxTokens ?? 8192,
+      // 请求级参数（ADR-0006 对称性）：调用参数只归 GenerateRequest 一个真源，config 只留连接/身份
+      max_tokens: request.maxTokens,
       stream: true,
       system: request.system,
       messages: request.messages.map(toWireMessage),

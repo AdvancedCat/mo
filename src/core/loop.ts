@@ -85,13 +85,18 @@ export async function runTurn(deps: LoopDeps, signal: AbortSignal): Promise<Turn
     const toolUses = content.filter((block): block is ToolUseBlock => block.type === "tool_use");
     if (toolUses.length === 0) return endTurn(log, "completed");
 
-    // ⑤ 逐个执行工具（M1 串行），结果回填
+    // ⑤ 逐个执行工具（M1 串行），结果回填；回合取消后剩余调用不再执行——
+    //    由 executeToolCall 落盘 cancelled result，维持「每个 tool_use 必有 tool_result」的协议不变量
     for (const use of toolUses) {
       await executeToolCall(deps, use, stopReason, signal);
     }
     // 下一跳；模型看到结果后决定继续调用还是给最终回答
   }
 }
+
+/** 回合取消时未执行调用的回喂文案：与 inputError/max_tokens 的 not executed 同风格，模型可按需重发 */
+const CANCELLED_RESULT =
+  "Tool call not executed: the turn was aborted before this call ran. Re-issue the call if it is still needed.";
 
 async function executeToolCall(
   deps: LoopDeps,
@@ -104,6 +109,13 @@ async function executeToolCall(
   const writeResult = (content: string, isError: boolean, durationMs = 0) => {
     log.append("tool/result", { callId: use.id, toolName: use.name, content, isError, durationMs });
   };
+
+  // 回合已取消（取消发生在更早的工具调用或流式阶段）：不发起权限请求、不执行，
+  // 落盘 cancelled result 维持配对——取消是回合级打断，须与「用户拒绝单个调用」区分开
+  if (signal.aborted) {
+    writeResult(CANCELLED_RESULT, true);
+    return;
+  }
 
   // pi 规则：截断消息（max_tokens）里的 tool call 一律不执行，坏参数同理——回喂可自纠错的错误
   if (use.inputError) {
@@ -133,6 +145,12 @@ async function executeToolCall(
     auto: decision.kind === "allow" && decision.auto === true,
     ...(decision.kind === "deny" ? { reason: decision.reason } : {}),
   });
+
+  // 批准等待期间回合被取消（CliGate 打断提问会 deny、AutoGate 无视 signal 仍 allow）：统一不执行
+  if (signal.aborted) {
+    writeResult(CANCELLED_RESULT, true);
+    return;
+  }
 
   if (decision.kind === "deny") {
     // deny 文案面向模型（ADR-0007 评审吸收）：模型看得懂才可能改道

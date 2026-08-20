@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseSse } from "../src/provider/anthropic.ts";
+import { AnthropicCompatProvider, parseSse } from "../src/provider/anthropic.ts";
+import type { GenerateRequest } from "../src/provider/types.ts";
 
 async function collect(chunks: (string | Uint8Array)[]): Promise<unknown[]> {
   const out: unknown[] = [];
@@ -75,5 +76,27 @@ describe("parseSse", () => {
     const truncated = FULL_STREAM.slice(0, FULL_STREAM.indexOf('event: message_delta'));
     const events = await collect([truncated]);
     expect(events.length).toBe(8); // message_start 到 content_block_stop(index=1)：4 个块事件 × 2 块
+  });
+});
+
+describe("AnthropicCompatProvider.stream", () => {
+  it("请求级 maxTokens 原样进 wire body（调用参数唯一真源是 GenerateRequest）", async () => {
+    const realFetch = globalThis.fetch;
+    let sentBody: { max_tokens?: number } | undefined;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      sentBody = JSON.parse(String(init?.body)) as { max_tokens?: number };
+      return new Response('event: message_stop\ndata: {"type":"message_stop"}\n\n', { status: 200 });
+    }) as typeof fetch;
+    try {
+      const provider = new AnthropicCompatProvider({ apiKey: "k", baseUrl: "http://mock", model: "test-model" });
+      const request: GenerateRequest = { system: "s", messages: [], tools: [], maxTokens: 123 };
+      const chunks: unknown[] = [];
+      for await (const chunk of provider.stream(request)) chunks.push(chunk);
+      // 曾经的穿透错误：loop 传 123、provider 用自身 config（默认 8192）——请求参数被静默丢弃
+      expect(sentBody!.max_tokens).toBe(123);
+      expect(chunks.at(-1)).toEqual({ type: "finish", reason: "end_turn" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });

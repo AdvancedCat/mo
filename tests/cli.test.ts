@@ -1,0 +1,68 @@
+/**
+ * CLI 装配层与交互层的回归测试。
+ *
+ * 钉的是两份曾真实失守的契约：
+ * - session/start 必须带全文 systemPrompt（M2 replay 的必要条件，经 startSession 导出测试）；
+ * - 权限提问在 signal 中止与 stdin 关闭（EOF）时都必须立即收场——不遗留挂起 Promise。
+ */
+import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import type { Interface } from "node:readline/promises";
+import { startSession } from "../src/cli.ts";
+import { EventLog } from "../src/core/event-log.ts";
+import { CliRenderer } from "../src/render/cli.ts";
+
+/** 最小 readline 假件：CliRenderer 只依赖 on('line') / on('close') */
+function fakeRl(): Interface {
+  return new EventEmitter() as unknown as Interface;
+}
+
+describe("startSession", () => {
+  it("systemPrompt 全文进 session/start（不截断）", () => {
+    const log = new EventLog(null);
+    const longPrompt = "PROMPT 正文。".repeat(500);
+    startSession(log, {
+      sessionId: "s1",
+      providerName: "anthropic-compat",
+      model: "test-model",
+      cwd: "/tmp/x",
+      mode: "repl",
+      systemPrompt: longPrompt,
+    });
+    const event = log.persisted().find((e) => e.type === "session/start")!;
+    expect((event.data as { systemPrompt: string }).systemPrompt).toBe(longPrompt);
+  });
+});
+
+describe("CliRenderer.ask", () => {
+  it("y → true；n → false", async () => {
+    const rl = fakeRl();
+    const renderer = new CliRenderer(rl);
+    const yes = renderer.ask({ toolName: "bash", inputPreview: "ls" });
+    rl.emit("line", "y");
+    expect(await yes).toBe(true);
+    const no = renderer.ask({ toolName: "bash", inputPreview: "ls" });
+    rl.emit("line", "n");
+    expect(await no).toBe(false);
+  });
+
+  it("等待中 abort → 立即 false，无遗留等待", async () => {
+    const rl = fakeRl();
+    const renderer = new CliRenderer(rl);
+    const controller = new AbortController();
+    const pending = renderer.ask({ toolName: "bash", inputPreview: "ls" }, controller.signal);
+    controller.abort();
+    expect(await pending).toBe(false);
+  });
+
+  it("等待中 EOF（close）→ 立即 false；close 之后的提问直接 false 不再挂起", async () => {
+    const rl = fakeRl();
+    const renderer = new CliRenderer(rl);
+    // 曾经的 bug：lineWaiter 只听 'line'，stdin 关闭后 'line' 永不再来，提问永远挂起
+    const pending = renderer.ask({ toolName: "bash", inputPreview: "ls" });
+    rl.emit("close");
+    expect(await pending).toBe(false);
+    // stdin 已死：后续任何提问必须立即失败而不是挂死进程
+    await expect(renderer.ask({ toolName: "bash", inputPreview: "ls" })).resolves.toBe(false);
+  });
+});
