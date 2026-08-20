@@ -10,7 +10,7 @@
 
 ## In Scope
 
-- [ ] 可替换件清单：`ModelProvider` / `Toolset` / `Sandbox` / `LoopPolicy` / `Renderer`
+- [ ] 可替换件清单：`ModelProvider` / `Toolset` / `LoopPolicy` / `Renderer`（`Sandbox` 接口**不在 M4 冻结**：M1–M3 没有真实沙箱/权限策略经验，凭想象定接口违反本里程碑「痛点驱动」原则；接口随 M5 实践定型，M4 只预留挂载点）
 - [ ] preset 机制：一份配置声明式组合出一种运行形态
 - [ ] 两个官方 preset：`minimal`（对标 M1：bash + editor）与 `standard`（M3 全量）
 - [ ] 插件接口的文档与一个第三方视角的示例插件（不进核心目录即可用）
