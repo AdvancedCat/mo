@@ -13,8 +13,8 @@
  * systemPrompt 沿用原 session/start 里落盘的版本——日志=事实：重新生成会让日期等
  * 会话期信息与流中记录不一致，破坏 replay 确定性。
  */
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { readEventFile, type EventLog } from "./event-log.ts";
 import type { AssistantMessageData, EventEnvelope, SessionStartData } from "./types.ts";
 
@@ -47,8 +47,12 @@ const resumeNotice = (unknown: string[], notStarted: string[], reason: "resume" 
 
 export interface ResumeOutcome {
   originalSessionId: string;
+  /** 原会话的工作目录（来自 session/start.cwd）——恢复进程应 chdir 到这里再装配工具，
+   *  否则系统提示词声明的是原仓库、工具却操作当前目录（评审 F2） */
+  originalCwd: string;
   /** 沿用原 session/start 的系统提示词（日志=事实） */
   systemPrompt: string;
+  /** 恢复时从文件加载的事件条数（加载时刻的快照，不含恢复过程新追加的事件——评审 F7） */
   eventsLoaded: number;
   unknownResults: string[];
   notStartedResults: string[];
@@ -64,6 +68,10 @@ export interface ResumeOptions {
  *  调用前提：log 由 {load:true} 构造（store 已含旧流）。 */
 export function resumeSession(log: EventLog, options: ResumeOptions): ResumeOutcome {
   const events = log.persisted();
+  // 加载时刻的快照：persisted() 返回内部数组引用，后续 append 会同步改变它——
+  // 审计字段（eventsLoaded / atSeq）必须取加载时的值，否则读到的是追加后的（评审 F7）
+  const loadedCount = events.length;
+  const sourceTailSeq = events.at(-1)?.seq ?? 0;
   const start = events.find((e) => e.type === "session/start");
   if (!start) {
     // EventLog load 已校验首事件，此为类型收窄守卫
@@ -85,20 +93,21 @@ export function resumeSession(log: EventLog, options: ResumeOptions): ResumeOutc
   if (options.reason === "resume") {
     log.append("session/resume", {
       originalSessionId: startData.sessionId,
-      eventsLoaded: events.length,
+      eventsLoaded: loadedCount,
       unknownResults: unknown.length,
     });
   } else {
     log.append("session/fork", {
       forkedFromSessionId: startData.sessionId,
-      atSeq: options.forkAtSeq ?? events.at(-1)!.seq,
+      atSeq: options.forkAtSeq ?? sourceTailSeq,
     });
   }
 
   return {
     originalSessionId: startData.sessionId,
+    originalCwd: startData.cwd,
     systemPrompt: startData.systemPrompt,
-    eventsLoaded: events.length,
+    eventsLoaded: loadedCount,
     unknownResults: unknown,
     notStartedResults: notStarted,
   };
@@ -162,8 +171,16 @@ function synthesizeTailResults(
 /**
  * fork 第一步：把源文件中 seq <= atSeq 的前缀物理拷贝到新文件（pi 式 fork，ADR-0003 落地修正 2）。
  * 返回拷贝的事件条数。之后对目标文件走 {load:true} + resumeSession(reason:"fork") 即完成分叉。
+ * 拒绝目标与源相同（writeFileSync 会截断源文件，永久删除 seq > atSeq 的历史——违反
+ * append-only）；拒绝已存在的目标（防误覆盖既有 trace）。两者均来自评审 F6。
  */
 export function forkToFile(sourceFile: string, targetFile: string, atSeq?: number): number {
+  if (resolve(sourceFile) === resolve(targetFile)) {
+    throw new Error("fork 目标与源是同一个文件——这会截断源 trace（append-only 铁律），拒绝执行");
+  }
+  if (existsSync(targetFile)) {
+    throw new Error(`fork 目标已存在：${targetFile}（不覆盖既有 trace；用 --trace 指定一个新路径）`);
+  }
   const events = readEventFile(sourceFile);
   if (events.length === 0) {
     throw new Error(`${sourceFile} 是空事件文件，无法分叉`);

@@ -103,22 +103,30 @@ export function readEventFile(filePath: string): EventEnvelope[] {
 }
 
 /**
- * 宽容读取：mo 写的每行都以 \n 结尾，故「文件不以 \n 结尾」即意味着最后一行是
+ * 宽容读取（字节级）：mo 写的每行都以 \n 结尾，故「文件不以 \n 结尾」即意味着最后一行是
  * kill -9 留下的残缺写——无论其内容是否恰好可解析，一律丢弃（语义简单且安全：
- * 宁少一条事件，不让 store 与物理文件不一致）。中间行损坏则报文件损坏。
- * 返回被丢弃的尾部字节数（null = 无撕裂）——调用方据此物理截断文件。
+ * 宁少一条事件，不让 store 与物理文件不一致）。
+ * 必须按字节定位边界：多字节 UTF-8 字符撕裂后解码会变 �（3 字节），按解码后字符串
+ * 算字节数会虚增，truncateSync 会多截掉上一条完整事件的尾部字节（评审 F1，实测会让
+ * 两条 JSON 拼成一行、整条 trace 不可读）。中间行损坏则报文件损坏。
+ * 返回残缺尾部的字节数（null = 无撕裂）——调用方据此物理截断文件。
  */
 function readEventFileTolerant(filePath: string): { events: EventEnvelope[]; truncatedBytes: number | null } {
   if (!existsSync(filePath)) return { events: [], truncatedBytes: null };
-  const raw = readFileSync(filePath, "utf8");
-  if (raw.length === 0) return { events: [], truncatedBytes: null };
-  const lines = splitLines(raw);
+  const buf = readFileSync(filePath);
+  if (buf.length === 0) return { events: [], truncatedBytes: null };
+  const lastNewline = buf.lastIndexOf(0x0a);
   let truncatedBytes: number | null = null;
-  if (!raw.endsWith("\n")) {
-    const last = lines.pop()!;
-    truncatedBytes = Buffer.byteLength(last, "utf8");
+  let completePart: Buffer;
+  if (lastNewline === buf.length - 1) {
+    completePart = buf;
+  } else {
+    // 含 lastNewline === -1（整个文件是一行残缺）的情况：完整部分为空，由上层校验报错
+    truncatedBytes = buf.length - (lastNewline + 1);
+    completePart = buf.subarray(0, lastNewline + 1);
   }
   try {
+    const lines = completePart.toString("utf8").split("\n").filter((line) => line.length > 0);
     return { events: lines.map((line) => JSON.parse(line) as EventEnvelope), truncatedBytes };
   } catch (err) {
     throw new EventLogLoadError(`${filePath} 中间行损坏（非尾部撕裂）：${String(err)}`);

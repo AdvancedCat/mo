@@ -31,12 +31,15 @@ export interface ContextManagerOptions {
   compactAtTokens?: number;
   /** 保留区字符预算（默认 60k chars；MO_COMPACT_KEEP_CHARS） */
   keepChars?: number;
+  /** 丢弃区最小字符收益（默认 2k chars）——低于此值压缩倒贴（摘要自身数百字符） */
+  minDroppedChars?: number;
   /** 摘要生成器（必填：由 CLI 用 provider 实现） */
   summarize: SummarizeFn;
 }
 
 const DEFAULT_COMPACT_AT_TOKENS = 50_000;
 const DEFAULT_KEEP_CHARS = 60_000;
+const DEFAULT_MIN_DROPPED_CHARS = 2_000;
 
 /** 旧上下文序列化给摘要模型：文本全量、工具调用与结果截断（细节进不了摘要也不该进） */
 function serializeForSummary(messages: readonly Message[]): string {
@@ -69,6 +72,7 @@ Output only the briefing text.`;
 export class ContextManager {
   private readonly compactAtTokens: number;
   private readonly keepChars: number;
+  private readonly minDroppedChars: number;
   private readonly summarize: SummarizeFn;
 
   constructor(
@@ -77,6 +81,7 @@ export class ContextManager {
   ) {
     this.compactAtTokens = options.compactAtTokens ?? DEFAULT_COMPACT_AT_TOKENS;
     this.keepChars = options.keepChars ?? DEFAULT_KEEP_CHARS;
+    this.minDroppedChars = options.minDroppedChars ?? DEFAULT_MIN_DROPPED_CHARS;
     this.summarize = options.summarize;
   }
 
@@ -86,8 +91,11 @@ export class ContextManager {
     const current = deriveMessages(events);
     if (!this.shouldCompact(events, current)) return current;
 
-    const cutSeq = this.selectCut(events);
-    if (cutSeq === null) return current;
+    const cut = this.selectCut(events);
+    // 丢弃区收益不足时放弃（评审 F5）：超大单条消息把边界推到很老的 assistant 时，
+    // 丢弃区可能只有几个字符，压完反而更大且每次迭代重复无效摘要；
+    // 放弃后随新消息进来，超大消息终将退出保留区再压
+    if (cut === null || cut.droppedChars < this.minDroppedChars) return current;
 
     this.log.append("compaction/start", {
       trigger: "token-limit",
@@ -97,7 +105,7 @@ export class ContextManager {
     });
 
     // 丢弃区消息序列化 → 模型摘要；被摘要的原文可从 cut 前事件完整重建（决策 §6）
-    const dropped = deriveMessages(events.filter((e) => e.seq <= cutSeq));
+    const dropped = deriveMessages(events.filter((e) => e.seq <= cut.cutSeq));
     let summary: string;
     try {
       summary = await this.summarize(serializeForSummary(dropped), signal);
@@ -109,7 +117,7 @@ export class ContextManager {
 
     this.log.append("compaction/end", {
       summary: `[conversation compacted — earlier context summarized below]\n${summary}`,
-      cutSeq,
+      cutSeq: cut.cutSeq,
       droppedMessages: dropped.length,
       keptMessages: current.length - dropped.length,
     });
@@ -125,9 +133,12 @@ export class ContextManager {
     return lastAssistantSeq > lastCompactionSeq;
   }
 
-  /** 选 cut：保留区起点必须是 assistant/message 事件。返回 cutSeq（丢弃 seq <= cutSeq 的可见事件）；
-   *  无法选出安全边界（流里 assistant 不足或全部内容都在保留预算内）返回 null。 */
-  private selectCut(events: readonly EventEnvelope[]): number | null {
+  /** 选 cut：保留区起点必须是 assistant/message 事件。返回 cutSeq 与丢弃区字符量；
+   *  无法选出安全边界（流里 assistant 不足）返回 null。
+   *  反向扫描在计入当前 assistant 成本**之前**判断预算——保留区起点 assistant 自身
+   *  属于保留区；超大 user 消息可能把边界推到很老的 assistant，此时丢弃区收益极小，
+   *  由调用方按 MIN_DROPPED_CHARS 放弃（评审 F5）。 */
+  private selectCut(events: readonly EventEnvelope[]): { cutSeq: number; droppedChars: number } | null {
     const visibleCost = (e: EventEnvelope): number => {
       if (e.type === "user/message") return JSON.stringify((e.data as { message: { content: unknown } }).message.content).length;
       if (e.type === "assistant/message") return JSON.stringify((e.data as AssistantMessageData).message.content).length;
@@ -136,6 +147,7 @@ export class ContextManager {
     };
 
     let budget = 0;
+    let droppedChars = 0;
     let boundary: number | null = null; // 超预算后遇到的第一条 assistant/message（保留区起点）
     for (let i = events.length - 1; i >= 0; i--) {
       const e = events[i]!;
@@ -144,13 +156,15 @@ export class ContextManager {
           boundary = e.seq;
           break;
         }
+      } else {
+        droppedChars += visibleCost(e);
       }
       budget += visibleCost(e);
     }
     if (boundary === null) return null;
     // 丢弃区 = 该 assistant 之前的可见事件；cutSeq 取其前一个事件的 seq（含不可见事件也无妨）
     const cutSeq = boundary - 1;
-    return cutSeq >= 1 ? cutSeq : null;
+    return cutSeq >= 1 ? { cutSeq, droppedChars } : null;
   }
 }
 

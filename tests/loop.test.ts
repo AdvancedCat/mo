@@ -335,6 +335,34 @@ describe("runTurn", () => {
     expect(types.indexOf("tool/started")).toBeLessThan(types.indexOf("tool/result"));
   });
 
+  it("压缩期间 abort：turn 以 aborted 终止而非致命退出（评审 F4）", async () => {
+    const controller = new AbortController();
+    const provider = new ScriptedProvider([chunksForToolUse("c1", "echo_tool", {})]);
+    const log = new EventLog(null);
+    log.append("user/message", { message: { role: "user", content: "go" } });
+    // 摘要被 abort 时抛 AbortError（模拟真实 provider 行为）
+    const contextManager = new ContextManager(log, {
+      compactAtTokens: 10,
+      keepChars: 1,
+      minDroppedChars: 1,
+      summarize: (_text, signal) => {
+        controller.abort();
+        const err = new Error("summarize aborted");
+        err.name = "AbortError";
+        return Promise.reject(err);
+      },
+    });
+    const deps: LoopDeps = { log, contextManager, provider, tools: [], gate: new AutoGate(), systemPrompt: "s", maxIterations: 5 };
+
+    const reason = await runTurn(deps, controller.signal);
+    expect(reason).toBe("aborted");
+    const last = log.persisted().at(-1)!;
+    expect(last.type).toBe("turn/end");
+    expect(last.data).toEqual({ reason: "aborted" });
+    // 工具不执行
+    expect(log.persisted().some((e) => e.type === "tool/started")).toBe(false);
+  });
+
   it("上下文超限：迭代间自动压缩，第二跳请求以摘要开头（M2 compaction 集成）", async () => {
     // 区分摘要请求（tools 为空）与正常请求的自定义 provider
     const normalScripts = [chunksForToolUse("c1", "echo_tool", {}), chunksForText("done")];
@@ -362,7 +390,7 @@ describe("runTurn", () => {
     };
     const log = new EventLog(null);
     log.append("user/message", { message: { role: "user", content: "早期任务指令" } });
-    const contextManager = new ContextManager(log, { compactAtTokens: 10, keepChars: 1, summarize: (text) => Promise.resolve(`摘要(${text.length} chars)`) });
+    const contextManager = new ContextManager(log, { compactAtTokens: 10, keepChars: 1, minDroppedChars: 1, summarize: (text) => Promise.resolve(`摘要(${text.length} chars)`) });
     const deps: LoopDeps = { log, contextManager, provider, tools: [echoTool()], gate: new AutoGate(), systemPrompt: "s", maxIterations: 5 };
 
     const reason = await runTurn(deps, new AbortController().signal);

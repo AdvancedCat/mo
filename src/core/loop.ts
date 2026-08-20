@@ -46,8 +46,19 @@ export async function runTurn(deps: LoopDeps, signal: AbortSignal): Promise<Turn
     if (signal.aborted) return endTurn(log, "aborted");
     if (iteration > maxIterations) return endTurn(log, "max-iterations");
 
-    // ① 消息序列经 Context Manager 派生（超限时其内部完成 compaction 并重新派生）
-    const messages = await deps.contextManager.messages(signal);
+    // ① 消息序列经 Context Manager 派生（超限时其内部完成 compaction 并重新派生）。
+    //    在 provider try/catch 之外——摘要请求被 abort 或失败时也要走回合终止路径
+    //    （评审 F4：否则 AbortError 直接炸穿 runTurn，无 turn/end、REPL 致命退出）
+    let messages;
+    try {
+      messages = await deps.contextManager.messages(signal);
+    } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+        return endTurn(log, "aborted");
+      }
+      log.append("agent/error", { stage: "context", message: String(err instanceof Error ? err.message : err) });
+      return endTurn(log, "error");
+    }
 
     // ② 流式调用；chunk 只广播（渲染层实时显示），seq 记录派生关系
     const assembler = new BlockAssembler();

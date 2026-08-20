@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EventLog } from "../src/core/event-log.ts";
+import { EventLog, readEventFile } from "../src/core/event-log.ts";
 import { forkToFile, resumeSession } from "../src/core/resume.ts";
 import { deriveMessages } from "../src/core/derive.ts";
 import type { AssistantMessageData, EventEnvelope } from "../src/core/types.ts";
@@ -182,6 +182,52 @@ describe("forkToFile（M2 分叉）", () => {
       const file = writeKilledSession(dir, "clean");
       const target = join(dir, "fork.jsonl");
       expect(() => forkToFile(file, target, 0)).toThrow(/前缀为空/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("目标与源相同：拒绝（防截断源 trace，评审 F6）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-fork4-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      expect(() => forkToFile(file, file, 2)).toThrow(/同一个文件/);
+      // 源文件未被截断
+      const events = readEventFile(file);
+      expect(events.length).toBeGreaterThan(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("目标已存在：拒绝覆盖（评审 F6）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-fork5-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      const target = join(dir, "existing.jsonl");
+      writeFileSync(target, "{}\n");
+      expect(() => forkToFile(file, target)).toThrow(/已存在/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fork 审计字段取加载时快照：atSeq=源尾 seq、eventsLoaded=加载条数（评审 F7）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-fork6-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      const eventsBefore = readEventFile(file);
+      const tailSeq = eventsBefore.at(-1)!.seq;
+
+      const target = join(dir, "fork.jsonl");
+      forkToFile(file, target);
+      const log = new EventLog(target, { load: true });
+      const outcome = resumeSession(log, { reason: "fork" }); // 不传 forkAtSeq：默认 = 源尾
+
+      expect(outcome.eventsLoaded).toBe(eventsBefore.length); // 不是追加后的长度
+      const forkEvent = log.persisted().find((e) => e.type === "session/fork")!;
+      expect((forkEvent.data as { atSeq: number }).atSeq).toBe(tailSeq); // 不是恢复事件 append 后的 seq
+      expect(outcome.originalCwd).toBe("/tmp"); // 评审 F2：暴露原会话 cwd 供 CLI chdir
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

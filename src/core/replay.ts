@@ -15,7 +15,7 @@
  */
 import { readEventFile } from "./event-log.ts";
 import { deriveMessages } from "./derive.ts";
-import type { AssistantMessageData, CompactionEndData, EventEnvelope, Message } from "./types.ts";
+import type { AssistantMessageData, CompactionEndData, ContentBlock, EventEnvelope, Message } from "./types.ts";
 
 export interface ReplayCheck {
   name: string;
@@ -52,6 +52,34 @@ function commonSuffixLength(a: Message[], b: Message[]): number {
   let i = 0;
   while (i < a.length && i < b.length && JSON.stringify(a[a.length - 1 - i]) === JSON.stringify(b[b.length - 1 - i])) i++;
   return i;
+}
+
+/** 消息内容规范化为块列表（string → 单 text 块）：连续 user 归一只改形状不改块内容 */
+function blocksOf(m: Message): ContentBlock[] {
+  return typeof m.content === "string" ? [{ type: "text", text: m.content }] : [...m.content];
+}
+
+/** tail 的块序列作为连续子序列出现在 after 的某条消息里（块级逐字节比较——
+ *  既要容忍合并形态（评审 F3：压缩前尾消息与摘要合并后不再作为独立消息存在），
+ *  又要避开 JSON 嵌套转义陷阱（跨层字符串 includes 必然 mismatch）） */
+function blocksAppearIntact(tail: Message, after: readonly Message[]): boolean {
+  const needle = blocksOf(tail);
+  if (needle.length === 0) return true;
+  const needleSig = needle.map((b) => JSON.stringify(b));
+  for (const m of after) {
+    const hay = blocksOf(m);
+    for (let start = 0; start + needleSig.length <= hay.length; start++) {
+      let all = true;
+      for (let i = 0; i < needleSig.length; i++) {
+        if (JSON.stringify(hay[start + i]) !== needleSig[i]) {
+          all = false;
+          break;
+        }
+      }
+      if (all) return true;
+    }
+  }
+  return false;
 }
 
 export function replayTrace(filePath: string): ReplayReport {
@@ -151,13 +179,10 @@ export function replayTrace(filePath: string): ReplayReport {
         (Array.isArray(first.content) && first.content[0]?.type === "text" && first.content[0].text === d.summary)
       );
       check(`压缩形态 @seq=${a.seq}：摘要在首位`, summaryAtHead);
-      // 保留区内容不变：压缩前派生尾部一条作为整条消息在压缩后上下文中逐字节存在
-      // （消息级比较——JSON 嵌套转义会让字符串 includes 误报）；
-      // 实质丢弃：compaction/end 记录的 droppedMessages ≥ 1（不能用总量比较——压缩点之后
-      // 新增的大工具结果会让 after 总量反超 before，与压缩本身无关）
-      const prevTail = beforeCompaction.at(-1);
-      const tailSig = prevTail === undefined ? null : JSON.stringify(prevTail);
-      const keptIntact = tailSig !== null && derived.some((m) => JSON.stringify(m) === tailSig);
+      // 保留区内容不变：压缩前派生尾部一条的块序列在压缩后上下文中逐字节存在
+      // （块级连续子序列——容忍与摘要消息的合并形态）；实质丢弃：droppedMessages ≥ 1
+      // （不能用总量比较——压缩点之后新增的大工具结果会让 after 总量反超 before，与压缩本身无关）
+      const keptIntact = blocksAppearIntact(beforeCompaction.at(-1)!, derived);
       const droppedSomething = d.droppedMessages >= 1;
       check(`压缩形态 @seq=${a.seq}：保留区内容原样保留`, keptIntact && droppedSomething,
         `dropped ${d.droppedMessages} 条 · 压缩前 ${beforeCompaction.length} 条 → 压缩后 ${derived.length} 条`);

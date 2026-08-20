@@ -41,6 +41,17 @@ export function startSession(
   });
 }
 
+/** 恢复/分叉时切回原会话的工作目录（评审 F2）：系统提示词声明的是原 cwd，
+ *  工具若留在当前目录执行，模型会在错误的仓库里操作文件。目录已不存在则明确报错退出。 */
+function chdirToSessionCwd(originalCwd: string): void {
+  try {
+    process.chdir(originalCwd);
+  } catch {
+    process.stderr.write(`原会话的工作目录已不存在：${originalCwd}\n（会话绑定该目录，无法安全恢复；请在原目录下重试或先重建该目录）\n`);
+    process.exit(2);
+  }
+}
+
 async function main(): Promise<void> {
   const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
   if (nodeMajor < 22) {
@@ -61,7 +72,8 @@ async function main(): Promise<void> {
   // 用 fileURLToPath 而非 import.meta.dirname：后者 Node 20.11+ 才有，
   // 在 18 上是 undefined，会让 join 抛出难以定位的 TypeError
   loadDotEnv(join(fileURLToPath(new URL("../", import.meta.url)), ".env"));
-  const cwd = process.cwd();
+  // 工具的实际工作目录：resume/fork 时会被切回原会话目录（chdirToSessionCwd）
+  let cwd = process.cwd();
 
   // replay：本地确定性验证，不调 API 不执行工具，无需 API key（M2）
   if (args.replayFile) {
@@ -88,7 +100,10 @@ async function main(): Promise<void> {
 
   // 装配（依赖全部在此注入，内核零感知）。
   // resume/fork 共用 EventLog({load:true}) 启动路径（M2），systemPrompt 沿用流中
-  // session/start 落盘的版本（日志=事实：重新生成会让日期等会话期信息与记录不一致）
+  // session/start 落盘的版本（日志=事实：重新生成会让日期等会话期信息与记录不一致）。
+  // 恢复还必须回到原会话的工作目录（评审 F2）：系统提示词声明的是原 cwd，
+  // 工具若在当前目录执行，模型会在错误的仓库里操作文件。
+  // 注意 traceFile 必须在此之前完成绝对路径解析（resolve）——chdir 之后相对路径语义就变了。
   let traceFile: string;
   let log: EventLog;
   let systemPrompt: string;
@@ -98,6 +113,8 @@ async function main(): Promise<void> {
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "resume" });
     systemPrompt = outcome.systemPrompt;
+    chdirToSessionCwd(outcome.originalCwd);
+    cwd = outcome.originalCwd;
     resumeBanner = `已恢复会话 ${outcome.originalSessionId} · 加载 ${outcome.eventsLoaded} 事件` +
       (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "");
   } else if (args.forkFile) {
@@ -107,6 +124,8 @@ async function main(): Promise<void> {
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "fork", ...(args.forkAt !== undefined ? { forkAtSeq: args.forkAt } : {}) });
     systemPrompt = outcome.systemPrompt;
+    chdirToSessionCwd(outcome.originalCwd);
+    cwd = outcome.originalCwd;
     resumeBanner = `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件）`;
   } else {
     traceFile = args.traceFile

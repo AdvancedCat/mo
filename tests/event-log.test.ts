@@ -124,6 +124,30 @@ describe("EventLog", () => {
       }
     });
 
+    it("撕裂发生在多字节 UTF-8 字符中间：字节级定位，不破坏上一条完整事件（评审 F1）", () => {
+      const dir = mkdtempSync(join(tmpdir(), "mo-torn2-"));
+      try {
+        const file = join(dir, "s.jsonl");
+        const log = new EventLog(file);
+        log.append("session/start", { sessionId: "s", systemPrompt: "中文系统提示词".repeat(3) });
+        log.append("user/message", { message: { role: "user", content: "中文消息内容" } });
+
+        // kill -9 写到一半且撕在多字节字符中间（'中' = E4 B8 AD，只落盘了 E4）。
+        // 解码视角：残缺字节变 �（3 字节），旧实现按解码字符串算字节数会虚增、
+        // truncateSync 多截掉上一条完整事件的尾部——恢复后两条 JSON 拼成一行
+        const raw = readFileSync(file);
+        writeFileSync(file, Buffer.concat([raw, Buffer.from([0x22, 0x2c, 0x20, 0x22, 0xe4])]));
+
+        const resumed = new EventLog(file, { load: true });
+        resumed.append("turn/end", { reason: "completed" });
+        const reloaded = readEventFile(file); // 不抛异常 = 文件完好
+        expect(reloaded.map((e) => e.type)).toEqual(["session/start", "user/message", "turn/end"]);
+        expect((reloaded[0]!.data as { systemPrompt: string }).systemPrompt).toBe("中文系统提示词".repeat(3));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("首事件不是 session/start 拒绝加载", () => {
       const dir = mkdtempSync(join(tmpdir(), "mo-bad-"));
       try {
