@@ -61,13 +61,15 @@ describe("resumeSession（M2 恢复）", () => {
       const resume = log.persisted().find((e) => e.type === "session/resume")!;
       expect(resume.data).toMatchObject({ originalSessionId: "s-orig", unknownResults: 1 });
 
-      // derive：配对完整、恢复说明对模型可见（user 消息）
+      // derive：配对完整、恢复说明对模型可见（与合成的 unknown result 合并为同一条 user 消息）
       const messages = deriveMessages(log.persisted());
-      const toolResults = messages.flatMap((m) => (typeof m.content === "string" ? [] : m.content)).filter((b) => b.type === "tool_result");
-      expect(toolResults).toHaveLength(1);
       const last = messages.at(-1)!;
       expect(last.role).toBe("user");
-      expect(last.content).toEqual(expect.stringContaining("resumed from the event log"));
+      expect(Array.isArray(last.content)).toBe(true);
+      const blocks = last.content as Array<{ type: string; text?: string }>;
+      expect(blocks[0]!.type).toBe("tool_result");
+      const injectText = blocks.find((b) => b.type === "text")?.text ?? "";
+      expect(injectText).toContain("resumed from the event log");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

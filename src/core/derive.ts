@@ -17,6 +17,7 @@
 import type {
   AssistantMessageData,
   CompactionEndData,
+  ContentBlock,
   ContextInjectData,
   EventEnvelope,
   Message,
@@ -60,7 +61,7 @@ export function deriveMessages(events: readonly EventEnvelope[]): Message[] {
       case "user/message": {
         flushResults();
         const { message } = event.data as UserMessageData;
-        messages.push({ role: message.role, content: message.content });
+        pushUser(messages, message.content);
         break;
       }
       case "assistant/message": {
@@ -72,7 +73,7 @@ export function deriveMessages(events: readonly EventEnvelope[]): Message[] {
       case "context/inject": {
         flushResults();
         const { text } = event.data as ContextInjectData;
-        messages.push({ role: "user", content: text });
+        pushUser(messages, text);
         break;
       }
       case "tool/result": {
@@ -89,6 +90,23 @@ export function deriveMessages(events: readonly EventEnvelope[]): Message[] {
 
   repairUnpairedToolUses(messages);
   return messages;
+}
+
+/**
+ * user 消息入投影：连续 user 合并（string 与 blocks 统一为 blocks 追加）。
+ * 场景：resume 注入说明后用户立刻输入、回合 abort 后（无 assistant 落盘）再输入、
+ * 合成 result 后紧跟恢复说明——Anthropic 协议要求角色交替，不合并会被 4xx 拒掉。
+ */
+function pushUser(messages: Message[], content: string | ContentBlock[]): void {
+  const last = messages.at(-1);
+  if (last && last.role === "user") {
+    // 合并路径：string 统一转 text block 再追加（仅合并时才发生形态变化）
+    const lastContent: ContentBlock[] = typeof last.content === "string" ? [{ type: "text" as const, text: last.content }] : [...last.content];
+    const add: ContentBlock[] = typeof content === "string" ? [{ type: "text" as const, text: content }] : content;
+    messages[messages.length - 1] = { role: "user", content: [...lastContent, ...add] };
+    return;
+  }
+  messages.push({ role: "user", content });
 }
 
 /** 只修最后一条 assistant 消息：更早的未配对在 M1 的串行执行下不可能出现 */
@@ -117,13 +135,7 @@ function repairUnpairedToolUses(messages: Message[]): void {
         content: "[no result was recorded for this tool call — the session was likely interrupted before it finished]",
         isError: true,
       }));
-      // 若尾部已有一条 tool_result 的 user 消息（部分回填场景），合并进去保持单条消息
-      const last = messages.at(-1);
-      if (last && last.role === "user" && Array.isArray(last.content) && last.content.every((b) => b.type === "tool_result")) {
-        last.content.push(...repairs);
-      } else {
-        messages.push({ role: "user", content: repairs });
-      }
+      pushUser(messages, repairs);
     }
     return;
   }

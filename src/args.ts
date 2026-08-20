@@ -14,6 +14,8 @@ export interface CliArgs {
   forkFile?: string | undefined;
   /** fork 切点（事件 seq）：保留 seq <= at 的前缀；缺省 = 整条流 */
   forkAt?: number | undefined;
+  /** 确定性验证器（M2）：本地重放校验，不调 API 不执行工具 */
+  replayFile?: string | undefined;
 }
 
 const DEFAULT_MODEL = "glm-5.3";
@@ -25,6 +27,7 @@ export const USAGE = `mo — minimal coding agent（学习项目）
   mo -p "<任务>"     一次性执行（eval/脚本用）
   mo --resume <file>      从 trace 文件恢复会话（进程被杀后无损续跑，同一条流续写）
   mo --fork <file> [--at <seq>]   从 trace 文件分叉出新会话（拷贝 seq<=N 前缀到新文件）
+  mo --replay <file>      确定性验证：本地重放校验事件流（不调 API、不执行工具）
 选项：
   --yes              所有工具自动放行（权限决策仍入 trace）
   --model <id>       模型 id（默认取 MO_MODEL，再默认 ${DEFAULT_MODEL}）
@@ -80,6 +83,9 @@ export function parseArgs(argv: string[]): CliArgs {
       case "--at":
         args.forkAt = Number(rest.shift());
         break;
+      case "--replay":
+        args.replayFile = rest.shift();
+        break;
       case "--help":
       case "-h":
         process.stdout.write(USAGE);
@@ -91,6 +97,9 @@ export function parseArgs(argv: string[]): CliArgs {
   }
   if (args.resumeFile && args.forkFile) {
     throw new UnknownArgError("--resume 与 --fork 互斥，一次只能选一种启动方式");
+  }
+  if (args.replayFile && (args.resumeFile || args.forkFile || args.prompt !== undefined)) {
+    throw new UnknownArgError("--replay 是独立验证模式，不与 --resume/--fork/-p 组合");
   }
   if (args.forkAt !== undefined && !args.forkFile) {
     throw new UnknownArgError("--at 只能与 --fork 搭配使用");

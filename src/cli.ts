@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
 import { forkToFile, resumeSession } from "./core/resume.ts";
+import { formatReplayReport, replayTrace } from "./core/replay.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { PersistentBashTool } from "./tools/bash.ts";
@@ -60,6 +61,19 @@ async function main(): Promise<void> {
   // 在 18 上是 undefined，会让 join 抛出难以定位的 TypeError
   loadDotEnv(join(fileURLToPath(new URL("../", import.meta.url)), ".env"));
   const cwd = process.cwd();
+
+  // replay：本地确定性验证，不调 API 不执行工具，无需 API key（M2）
+  if (args.replayFile) {
+    try {
+      const report = replayTrace(resolve(args.replayFile));
+      process.stdout.write(formatReplayReport(report) + "\n");
+      process.exit(report.ok ? 0 : 1);
+    } catch (err) {
+      process.stderr.write(`replay 失败：${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    }
+  }
+
   const apiKey = args.apiKey ?? process.env.MO_API_KEY ?? process.env.ANTHROPIC_AUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     process.stderr.write("缺少 API key：在仓库根创建 .env 写入 MO_API_KEY=...（或设置环境变量，或用 --api-key 传入）\n");

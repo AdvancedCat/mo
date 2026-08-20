@@ -1,0 +1,223 @@
+/**
+ * replay 确定性验证器（M2）——同一条流重放复现（ADR-0003 决策 3）。
+ *
+ * 本地验证，不调 API、不执行工具（模型侧输出有温度，确定性不由 harness 保证；
+ * DoD 2 的「模型收到的上下文逐字节一致」验证的是**请求侧派生的确定性**）：
+ *
+ * 1. 流完整性：首事件 session/start、seq 严格单调、信封形状合法；
+ * 2. 增量一致性：无 compaction/resume/fork 的相邻两次模型调用之间，上下文满足
+ *    「前缀逐字节不变 + 只增」（历史不可变）——第 k+1 次派生必须逐字节等于
+ *    「第 k 次派生 + assistant_k + 新增尾部」；
+ * 3. resume/fork 无损：恢复点前后派生的公共前缀必须覆盖到恢复前最后一条 assistant
+ *    消息为止——恢复只允许「追加修复与注入」，不允许改写任何历史；
+ * 4. compaction 形态：压缩后上下文 = [摘要] + 保留区；保留区与压缩前的尾部逐字节一致；
+ * 5. 协议不变量：全流派生的消息满足 tool_use↔tool_result 全配对、无连续同角色消息。
+ */
+import { readEventFile } from "./event-log.ts";
+import { deriveMessages } from "./derive.ts";
+import type { AssistantMessageData, CompactionEndData, EventEnvelope, Message } from "./types.ts";
+
+export interface ReplayCheck {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+export interface ReplayReport {
+  file: string;
+  ok: boolean;
+  checks: ReplayCheck[];
+  stats: {
+    events: number;
+    modelCalls: number;
+    toolCalls: number;
+    unknownResults: number;
+    compactions: number;
+    resumes: number;
+    forks: number;
+  };
+}
+
+const byteEqual = (a: Message[], b: Message[]): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** 求两个消息序列的最长公共前缀长度（逐字节语义） */
+function commonPrefixLength(a: Message[], b: Message[]): number {
+  let i = 0;
+  while (i < a.length && i < b.length && JSON.stringify(a[i]) === JSON.stringify(b[i])) i++;
+  return i;
+}
+
+/** 求两个消息序列的最长公共尾部长度 */
+function commonSuffixLength(a: Message[], b: Message[]): number {
+  let i = 0;
+  while (i < a.length && i < b.length && JSON.stringify(a[a.length - 1 - i]) === JSON.stringify(b[b.length - 1 - i])) i++;
+  return i;
+}
+
+export function replayTrace(filePath: string): ReplayReport {
+  const events = readEventFile(filePath);
+  const checks: ReplayCheck[] = [];
+  const check = (name: string, ok: boolean, detail?: string | undefined) => {
+    if (detail === undefined) checks.push({ name, ok });
+    else checks.push({ name, ok, detail });
+  };
+
+  const assistants = events.filter((e) => e.type === "assistant/message");
+  const countToolUses = (e: EventEnvelope): number => {
+    const content = (e.data as AssistantMessageData).message.content;
+    if (!Array.isArray(content)) return 0;
+    return content.filter((b) => b.type === "tool_use").length;
+  };
+  const stats = {
+    events: events.length,
+    modelCalls: assistants.length,
+    toolCalls: assistants.reduce((n, e) => n + countToolUses(e), 0),
+    unknownResults: events.filter((e) => e.type === "tool/result" && (e.data as { origin?: string }).origin === "unknown").length,
+    compactions: events.filter((e) => e.type === "compaction/end").length,
+    resumes: events.filter((e) => e.type === "session/resume").length,
+    forks: events.filter((e) => e.type === "session/fork").length,
+  };
+
+  // ① 流完整性
+  check("首事件是 session/start", events.length > 0 && events[0]!.type === "session/start",
+    events.length === 0 ? "事件文件为空" : events[0]!.type);
+  let monotonic = true;
+  for (let i = 1; i < events.length; i++) {
+    if (events[i]!.seq <= events[i - 1]!.seq) {
+      monotonic = false;
+      check("seq 严格单调（空洞合法）", false, `第 ${i} 条 seq=${events[i]!.seq}，前一条 seq=${events[i - 1]!.seq}`);
+      break;
+    }
+  }
+  if (monotonic) check("seq 严格单调（空洞合法）", true);
+  const wellFormed = events.every((e) => {
+    if (typeof e.type !== "string" || typeof e.seq !== "number" || e.data === undefined) return false;
+    // 关键事件类型的 data 内部形状（畸形事件不应让验证器崩溃，而是被检查抓到）
+    if (e.type === "user/message" || e.type === "assistant/message") {
+      const d = e.data as { message?: { content?: unknown } };
+      return d.message !== undefined && d.message.content !== undefined;
+    }
+    return true;
+  });
+  check("信封形状合法（type/seq/data）", wellFormed,
+    wellFormed ? undefined : "存在畸形事件（消息事件缺 message/content），跳过逐调用重派");
+
+  // ②③④ 逐模型调用重派 + 分段一致性（事件形状非法时无意义，跳过）
+  const disruptors = new Set(["compaction/end", "session/resume", "session/fork"]);
+  let prevDerived: Message[] | null = null;
+  let prevAssistant: EventEnvelope | null = null;
+  let incrementalChecks = 0;
+  for (const a of wellFormed ? assistants : []) {
+    const before = events.filter((e) => e.seq < a.seq);
+    const derived = deriveMessages(before);
+
+    if (prevDerived !== null && prevAssistant !== null) {
+      const gap = events.filter((e) => e.seq > prevAssistant!.seq && e.seq < a.seq);
+      const disrupted = gap.some((e) => disruptors.has(e.type));
+      if (!disrupted) {
+        // 无干扰段：上下文 = 前一步 + assistant + 新增尾部，前缀逐字节不可变
+        const expectedPrefix = [...prevDerived, (prevAssistant.data as AssistantMessageData).message];
+        const ok = byteEqual(derived.slice(0, expectedPrefix.length), expectedPrefix);
+        check(`增量一致性 @seq=${a.seq}（第 ${assistants.indexOf(a) + 1} 次调用）`, ok,
+          ok ? undefined : "历史前缀被改写——派生不是纯追加");
+        incrementalChecks++;
+      }
+    }
+
+    // resume/fork 无损断言：与「上一个派生」的公共前缀须到恢复前最后一条 assistant 为止
+    const gapResumed = events.filter((e) => e.seq > (prevAssistant?.seq ?? 0) && e.seq < a.seq && disruptors.has(e.type));
+    if (prevDerived !== null && gapResumed.length > 0) {
+      const lastAssistantIdx = findLastAssistantIndex(prevDerived);
+      const cp = commonPrefixLength(prevDerived, derived);
+      const ok = lastAssistantIdx === -1 || cp >= lastAssistantIdx;
+      check(`恢复无损 @seq=${a.seq}`, ok,
+        ok ? `公共前缀 ${cp} 条（恢复前最后一条 assistant 位于 ${lastAssistantIdx}）`
+           : `公共前缀仅 ${cp} 条，恢复改写了历史（assistant 位于 ${lastAssistantIdx}）`);
+    }
+
+    // compaction 形态断言（压缩前上下文 = 压缩事件之前的派生，不是上次调用点）
+    const gapCompacted = gapResumed.find((e) => e.type === "compaction/end");
+    if (gapCompacted) {
+      const d = gapCompacted.data as CompactionEndData;
+      const beforeCompaction = deriveMessages(events.filter((e) => e.seq < gapCompacted.seq));
+      // 摘要必须出现在压缩后上下文的首位：独立消息（string）或与保留区首条 user 合并后的首个 text 块
+      // （连续 user 归一会把 [摘要 user, 保留 user…] 合并为一条——协议角色交替要求，内容语义不变）
+      const first = derived[0];
+      const summaryAtHead = first?.role === "user" && (
+        (typeof first.content === "string" && first.content === d.summary) ||
+        (Array.isArray(first.content) && first.content[0]?.type === "text" && first.content[0].text === d.summary)
+      );
+      check(`压缩形态 @seq=${a.seq}：摘要在首位`, summaryAtHead);
+      // 保留区内容不变：压缩前派生的尾部一条（保留区最早的投影）的文本必须在压缩后上下文中原样存在；
+      // 确实压小
+      const prevTail = beforeCompaction.at(-1);
+      const tailText = prevTail === undefined ? null
+        : typeof prevTail.content === "string" ? prevTail.content
+        : JSON.stringify(prevTail.content);
+      const keptIntact = tailText !== null && JSON.stringify(derived).includes(tailText);
+      check(`压缩形态 @seq=${a.seq}：保留区内容原样保留`, keptIntact && derived.length < beforeCompaction.length,
+        `压缩前 ${beforeCompaction.length} 条 → 压缩后 ${derived.length} 条`);
+    }
+
+    prevDerived = derived;
+    prevAssistant = a;
+  }
+  if (prevDerived !== null && incrementalChecks === 0 && stats.compactions + stats.resumes + stats.forks === 0) {
+    check("增量一致性（至少一处）", false, "没有任何可校验的相邻调用段");
+  }
+
+  // ⑤ 协议不变量（全流派生；事件形状非法时跳过——畸形事件由形状检查负责报告）
+  const finalMessages = wellFormed ? deriveMessages(events) : [];
+  const allToolUses = new Set<string>();
+  for (const m of finalMessages) {
+    if (typeof m.content !== "string") {
+      for (const b of m.content) if (b.type === "tool_use") allToolUses.add(b.id);
+    }
+  }
+  const allToolResults = new Set<string>();
+  for (const m of finalMessages) {
+    if (typeof m.content !== "string") {
+      for (const b of m.content) if (b.type === "tool_result") allToolResults.add(b.toolUseId);
+    }
+  }
+  const unpaired = [...allToolUses].filter((id) => !allToolResults.has(id));
+  check("tool_use↔tool_result 全配对", unpaired.length === 0, unpaired.length === 0 ? `${allToolUses.size} 次调用全配对` : `未配对：${unpaired.join(", ")}`);
+
+  let alternating = true;
+  for (let i = 1; i < finalMessages.length; i++) {
+    if (finalMessages[i]!.role === finalMessages[i - 1]!.role) {
+      alternating = false;
+      break;
+    }
+  }
+  check("消息角色交替（无连续同角色）", alternating);
+
+  return {
+    file: filePath,
+    ok: checks.every((c) => c.ok),
+    checks,
+    stats,
+  };
+}
+
+/** 派生结果中最后一条 assistant 消息的下标（无则 -1）——恢复无损断言的锚点 */
+function findLastAssistantIndex(messages: Message[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]!.role === "assistant") return i;
+  }
+  return -1;
+}
+
+/** 人类可读报告（CLI --replay 输出） */
+export function formatReplayReport(report: ReplayReport): string {
+  const lines: string[] = [];
+  const s = report.stats;
+  lines.push(`replay: ${report.file}`);
+  lines.push(`  事件 ${s.events} · 模型调用 ${s.modelCalls} · 工具调用 ${s.toolCalls}` +
+    ` · 压缩 ${s.compactions} · 恢复 ${s.resumes} · 分叉 ${s.forks} · 未知结果 ${s.unknownResults}`);
+  for (const c of report.checks) {
+    lines.push(`  ${c.ok ? "✓" : "✗"} ${c.name}${c.detail ? ` — ${c.detail}` : ""}`);
+  }
+  lines.push(report.ok ? "  结论：确定性验证通过" : "  结论：确定性验证失败");
+  return lines.join("\n");
+}

@@ -132,9 +132,12 @@ describe("deriveMessages", () => {
     log.append("user/message", { message: { role: "user", content: "新任务" } } satisfies UserMessageData);
 
     const messages = deriveMessages(log.persisted());
+    // 摘要消息与后续新任务都是 user 角色：合并为一条（连续 user 归一，Anthropic 角色交替要求）
     expect(messages).toEqual([
-      { role: "user", content: "[compacted] 之前做了旧任务" },
-      { role: "user", content: "新任务" },
+      { role: "user", content: [
+        { type: "text", text: "[compacted] 之前做了旧任务" },
+        { type: "text", text: "新任务" },
+      ] },
     ]);
   });
 
@@ -154,8 +157,24 @@ describe("deriveMessages", () => {
 
     const messages = deriveMessages(log.persisted());
     expect(messages).toEqual([
-      { role: "user", content: "摘要二（含摘要一）" },
-      { role: "user", content: "最新" },
+      { role: "user", content: [
+        { type: "text", text: "摘要二（含摘要一）" },
+        { type: "text", text: "最新" },
+      ] },
+    ]);
+  });
+
+  it("连续 user 归一：inject 后紧跟用户输入、abort 后再输入，合并为单条消息", () => {
+    const log = buildLog();
+    log.append("user/message", { message: { role: "user", content: "第一个问题" } } satisfies UserMessageData);
+    // 模拟 abort：无 assistant 落盘，用户直接再输入
+    log.append("user/message", { message: { role: "user", content: "换个问法" } } satisfies UserMessageData);
+    const messages = deriveMessages(log.persisted());
+    expect(messages).toEqual([
+      { role: "user", content: [
+        { type: "text", text: "第一个问题" },
+        { type: "text", text: "换个问法" },
+      ] },
     ]);
   });
 });
