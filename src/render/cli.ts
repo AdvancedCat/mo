@@ -91,6 +91,12 @@ export class CliRenderer {
         process.stdout.write(`${RED}[error·${d.stage}] ${d.message}${RESET}\n`);
         break;
       }
+      case "compaction/end": {
+        const d = event.data as { droppedMessages: number; keptMessages: number };
+        this.finishChunkLine();
+        process.stdout.write(`${DIM}⇩ 上下文压缩：${d.droppedMessages} 条消息 → 摘要（保留最近 ${d.keptMessages} 条）${RESET}\n`);
+        break;
+      }
       case "turn/end": {
         const d = event.data as { reason: string };
         if (d.reason !== "completed") {

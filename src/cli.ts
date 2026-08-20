@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
 import { forkToFile, resumeSession } from "./core/resume.ts";
 import { formatReplayReport, replayTrace } from "./core/replay.ts";
+import { ContextManager, makeProviderSummarizer } from "./core/context-manager.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { PersistentBashTool } from "./tools/bash.ts";
@@ -124,6 +125,11 @@ async function main(): Promise<void> {
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
   const tools = [new PersistentBashTool({ cwd }), new StrReplaceEditorTool({ cwd })];
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
+  const contextManager = new ContextManager(log, {
+    compactAtTokens: Number(process.env.MO_COMPACT_AT ?? 100_000),
+    keepChars: Number(process.env.MO_COMPACT_KEEP_CHARS ?? 60_000),
+    summarize: makeProviderSummarizer(provider),
+  });
 
   if (!args.resumeFile && !args.forkFile) {
     startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt });
@@ -146,7 +152,7 @@ async function main(): Promise<void> {
     turnController = new AbortController();
     try {
       const reason = await runTurn(
-        { log, provider, tools, gate, systemPrompt },
+        { log, contextManager, provider, tools, gate, systemPrompt },
         turnController.signal,
       );
       return reason;

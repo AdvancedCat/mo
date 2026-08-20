@@ -10,7 +10,7 @@
  * 终止条件（M0 清单）：无 tool_use 正常终止 / max-iterations / abort / provider 错误耗尽。
  */
 import { BlockAssembler } from "./block-assembler.ts";
-import { deriveMessages } from "./derive.ts";
+import type { ContextManager } from "./context-manager.ts";
 import type { EventLog } from "./event-log.ts";
 import type { AssistantMessageData, StopReason, ToolUseBlock, TurnEndReason } from "./types.ts";
 import type { GenerateRequest, ModelProvider, ToolSchema } from "../provider/types.ts";
@@ -19,6 +19,8 @@ import type { PermissionGate } from "../permissions/gate.ts";
 
 export interface LoopDeps {
   log: EventLog;
+  /** 消息派生与压缩的唯一出口（M2：Context Manager 成层，loop 不再直接 derive） */
+  contextManager: ContextManager;
   provider: ModelProvider;
   tools: Tool[];
   gate: PermissionGate;
@@ -44,8 +46,8 @@ export async function runTurn(deps: LoopDeps, signal: AbortSignal): Promise<Turn
     if (signal.aborted) return endTurn(log, "aborted");
     if (iteration > maxIterations) return endTurn(log, "max-iterations");
 
-    // ① 消息序列从事件日志派生（唯一派生路径，不是独立存储）
-    const messages = deriveMessages(log.persisted());
+    // ① 消息序列经 Context Manager 派生（超限时其内部完成 compaction 并重新派生）
+    const messages = await deps.contextManager.messages(signal);
 
     // ② 流式调用；chunk 只广播（渲染层实时显示），seq 记录派生关系
     const assembler = new BlockAssembler();
