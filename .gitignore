@@ -5,6 +5,9 @@ dist
 # agent 运行轨迹：本地保存，索引进 docs/eval/
 traces/
 
+# ZCode 客户端的本地会话状态（plan 文件等）
+.zcode/
+
 # 模型 API 凭证
 .env
 .env.*
