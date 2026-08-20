@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog, readEventFile } from "../src/core/event-log.ts";
@@ -182,6 +182,19 @@ describe("forkToFile（M2 分叉）", () => {
       const file = writeKilledSession(dir, "clean");
       const target = join(dir, "fork.jsonl");
       expect(() => forkToFile(file, target, 0)).toThrow(/前缀为空/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("--at 超过源尾 seq：拒绝（防虚假审计切点，第三轮评审 F4）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-fork7-"));
+    try {
+      const file = writeKilledSession(dir, "clean");
+      const target = join(dir, "fork.jsonl");
+      const tail = readEventFile(file).at(-1)!.seq;
+      expect(() => forkToFile(file, target, tail + 999)).toThrow(/超过源尾/);
+      expect(existsSync(target)).toBe(false); // 失败不留半成品目标文件
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

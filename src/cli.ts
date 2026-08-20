@@ -10,7 +10,7 @@ import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
-import { forkToFile, resumeSession } from "./core/resume.ts";
+import { forkToFile, readSessionStart, resumeSession } from "./core/resume.ts";
 import { formatReplayReport, replayTrace } from "./core/replay.ts";
 import { ContextManager, makeProviderSummarizer } from "./core/context-manager.ts";
 import { runTurn } from "./core/loop.ts";
@@ -109,23 +109,28 @@ async function main(): Promise<void> {
   let systemPrompt: string;
   let resumeBanner = "";
   if (args.resumeFile) {
+    // 先只读校验原 cwd 并切换（第三轮评审 F3）：失败必须发生在任何 trace 写入之前，
+    // 否则 trace 里会留下「成功恢复」的假象事件
     traceFile = resolve(args.resumeFile);
+    const start = readSessionStart(traceFile);
+    chdirToSessionCwd(start.cwd);
+    cwd = start.cwd;
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "resume" });
     systemPrompt = outcome.systemPrompt;
-    chdirToSessionCwd(outcome.originalCwd);
-    cwd = outcome.originalCwd;
     resumeBanner = `已恢复会话 ${outcome.originalSessionId} · 加载 ${outcome.eventsLoaded} 事件` +
       (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "");
   } else if (args.forkFile) {
+    // 同上：先校验源 trace 的原 cwd，再创建目标文件（失败不留半成品）
     const source = resolve(args.forkFile);
+    const start = readSessionStart(source);
+    chdirToSessionCwd(start.cwd);
+    cwd = start.cwd;
     traceFile = args.traceFile ? resolve(args.traceFile) : join(cwd, "traces", `${sessionId}.jsonl`);
     const copied = forkToFile(source, traceFile, args.forkAt);
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "fork", ...(args.forkAt !== undefined ? { forkAtSeq: args.forkAt } : {}) });
     systemPrompt = outcome.systemPrompt;
-    chdirToSessionCwd(outcome.originalCwd);
-    cwd = outcome.originalCwd;
     resumeBanner = `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件）`;
   } else {
     traceFile = args.traceFile

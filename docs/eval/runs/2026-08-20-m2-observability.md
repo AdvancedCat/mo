@@ -30,3 +30,9 @@
 1. **GLM `message_delta` 的 input_tokens 语义不可靠**（729→79 跳变，疑似增量/缓存值）：compaction 触发改用 harness 自控的字符估算（JSON/3），API 值仅作对账记录——低估永不触发比偏早触发危险。
 2. **验证脚本 kill `npx` wrapper 不杀 node 孤儿**：孤儿进程与 resume 进程并发写同一条 trace，产生 seq 撞号与行乱序——replay 的单调性检查当场抓住。运维启示：恢复前应确认旧进程已死（M3+ 可考虑文件锁）。
 3. **JSON 嵌套转义陷阱**：replay 断言初版用 `JSON.stringify(derived).includes(stringify(局部))`，局部里的引号被整体再转义导致必然 mismatch（部分用例恰好无特殊字符而漏过）——跨层字节比较必须用同层比较（消息级 `stringify(a) === stringify(b)`）。
+
+## 第三轮评审修复后回归（2026-08-20 晚）
+
+第三轮评审修复（droppedChars 正向统计、连环压缩 cut 单调约束、replay 按 cutSeq 重建断言等，见 `docs/decisions/2026-08-20-m2-review-round3-adoption.md`）后重跑：**5/5 通过**（T001 60s / T002 33s / T003 24s / T004 26s / T005 63s），5 条 trace replay 门禁全通过。无退化。
+
+另：修复后的压缩压力测试（低阈值）多次尝试均未再触发压缩——落在「丢弃区收益不足，正确放弃」分支，这正是第二轮 F5 假修复被纠正后的预期行为（旧版本因统计方向错误才频繁误压）。

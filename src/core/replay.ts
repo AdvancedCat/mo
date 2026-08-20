@@ -166,11 +166,10 @@ export function replayTrace(filePath: string): ReplayReport {
            : `公共前缀仅 ${cp} 条，恢复改写了历史（assistant 位于 ${lastAssistantIdx}）`);
     }
 
-    // compaction 形态断言（压缩前上下文 = 压缩事件之前的派生，不是上次调用点）
+    // compaction 形态断言
     const gapCompacted = events.find((e) => e.seq > (prevAssistant?.seq ?? 0) && e.seq < a.seq && e.type === "compaction/end");
     if (gapCompacted) {
       const d = gapCompacted.data as CompactionEndData;
-      const beforeCompaction = deriveMessages(events.filter((e) => e.seq < gapCompacted.seq));
       // 摘要必须出现在压缩后上下文的首位：独立消息（string）或与保留区首条 user 合并后的首个 text 块
       // （连续 user 归一会把 [摘要 user, 保留 user…] 合并为一条——协议角色交替要求，内容语义不变）
       const first = derived[0];
@@ -179,13 +178,28 @@ export function replayTrace(filePath: string): ReplayReport {
         (Array.isArray(first.content) && first.content[0]?.type === "text" && first.content[0].text === d.summary)
       );
       check(`压缩形态 @seq=${a.seq}：摘要在首位`, summaryAtHead);
-      // 保留区内容不变：压缩前派生尾部一条的块序列在压缩后上下文中逐字节存在
-      // （块级连续子序列——容忍与摘要消息的合并形态）；实质丢弃：droppedMessages ≥ 1
-      // （不能用总量比较——压缩点之后新增的大工具结果会让 after 总量反超 before，与压缩本身无关）
-      const keptIntact = blocksAppearIntact(beforeCompaction.at(-1)!, derived);
-      const droppedSomething = d.droppedMessages >= 1;
-      check(`压缩形态 @seq=${a.seq}：保留区内容原样保留`, keptIntact && droppedSomething,
-        `dropped ${d.droppedMessages} 条 · 压缩前 ${beforeCompaction.length} 条 → 压缩后 ${derived.length} 条`);
+      // 保留区按 cutSeq 重建验证（第三轮评审 F2）：期望保留后缀 = cut 之后、压缩事件
+      // 之前的可见事件派生（压缩发生在迭代边界，此后至下次调用前无新增可见事件）；
+      // derived 必须逐字节等于 [摘要] + 期望——角色与完整块顺序都在比较范围内，
+      // 不允许无角色的跨消息块匹配（会放过「摘要恰好复述被丢内容」的混淆）。
+      // 唯一容差：期望首条是 user 时允许与摘要合并（连续 user 归一），此时其余条仍逐字节一致
+      const expected = deriveMessages(events.filter((e) => e.seq > d.cutSeq && e.seq < gapCompacted.seq));
+      let retainedOk: boolean;
+      let retainedDetail: string;
+      if (expected.length === 0) {
+        retainedOk = derived.length === 1;
+        retainedDetail = "保留区为空：压缩后应只剩摘要一条";
+      } else if (derived.length === expected.length + 1) {
+        retainedOk = byteEqual(derived.slice(1), expected);
+        retainedDetail = `独立摘要 + 保留 ${expected.length} 条`;
+      } else if (derived.length === expected.length && expected[0]!.role === "user" && derived[0]!.role === "user") {
+        retainedOk = byteEqual(derived.slice(1), expected.slice(1)) && blocksAppearIntact(expected[0]!, [derived[0]!]);
+        retainedDetail = `摘要与保留首条 user 合并 + 其余 ${expected.length - 1} 条`;
+      } else {
+        retainedOk = false;
+        retainedDetail = `derived ${derived.length} 条 vs 期望保留 ${expected.length} 条，结构不符`;
+      }
+      check(`压缩形态 @seq=${a.seq}：保留区按 cutSeq 原样保留`, retainedOk, retainedDetail);
     }
 
     prevDerived = derived;

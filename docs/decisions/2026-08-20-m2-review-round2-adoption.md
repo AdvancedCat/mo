@@ -12,7 +12,7 @@
 | F2 | P1 | 跨目录 resume/fork：systemPrompt 声明原 cwd、工具用 process.cwd()，模型在错误仓库操作 | ✅ 代码路径直接确认 | `ResumeOutcome.originalCwd` + CLI `chdirToSessionCwd`（目录不存在明确报错退出）；真机验证：从 /tmp resume，pwd 回到原目录 |
 | F3 | P1 | replay keptIntact 要求压缩前尾消息作为完整独立消息存在，与「摘要与保留 user 合并」语义冲突，测试稳定红（103/104） | ✅ vitest 复现 | 块级连续子序列比较（`blocksAppearIntact`）——容忍合并形态，同时避开 JSON 嵌套转义陷阱 |
 | F4 | P2 | 压缩期间 Ctrl-C：messages() 在 provider try/catch 外，AbortError 炸穿 runTurn，无 turn/end、REPL 致命退出 | ✅ 代码路径直接确认 | 迭代开头独立 try/catch：abort → `turn/end: aborted`；其他错误 → `agent/error(context)` + error 终止 |
-| F5 | P2 | 超大单条 user 消息把保留区边界推到最老 assistant，丢弃区只有几字符，压完反而更大且每迭代重复摘要 | ✅ 实测 1544 chars 越压越大 | selectCut 返回 droppedChars，`< minDroppedChars`（默认 2000，可配）放弃压缩；超大消息随新消息进来终将退出保留区 |
+| F5 | P2 | 超大单条 user 消息把保留区边界推到最老 assistant，丢弃区只有几字符，压完反而更大且每迭代重复摘要 | ✅ 实测 1544 chars 越压越大 | selectCut 返回 droppedChars，`< minDroppedChars`（默认 2000，可配）放弃压缩；超大消息随新消息进来终将退出保留区。**勘误（第三轮评审）**：此修复的 droppedChars 统计方向反了（统计的是保留区），实际无效；真修复见 [第三轮采纳文档 F1](2026-08-20-m2-review-round3-adoption.md) |
 | F6 | P2 | `--fork x --trace x --at N` 同源 writeFileSync 截断源 trace，永久删除 seq>N 历史（违反 append-only） | ✅ 代码路径直接确认 | forkToFile 拒绝同源（resolve 后比较）、拒绝已存在目标 |
 | F7 | P2 | `persisted()` 返回内部数组引用，session/fork.atSeq 与 eventsLoaded 读到 append 之后的值 | ✅ 代码路径直接确认 | resumeSession 开头快照 `loadedCount` / `sourceTailSeq`，审计字段全部用快照 |
 

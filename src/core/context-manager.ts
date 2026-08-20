@@ -104,7 +104,9 @@ export class ContextManager {
       estimatedTokens: estimateTokens(current),
     });
 
-    // 丢弃区消息序列化 → 模型摘要；被摘要的原文可从 cut 前事件完整重建（决策 §6）
+    // 丢弃区消息序列化 → 模型摘要；被摘要的原文可从 cut 前事件完整重建（决策 §6）。
+    // 连环压缩时 cut 前含上一次 compaction/end，其摘要作为消息参与投影——
+    // 上次摘要的要点自然融入新摘要（决策 §6 假设的实现保障）
     const dropped = deriveMessages(events.filter((e) => e.seq <= cut.cutSeq));
     let summary: string;
     try {
@@ -133,11 +135,14 @@ export class ContextManager {
     return lastAssistantSeq > lastCompactionSeq;
   }
 
-  /** 选 cut：保留区起点必须是 assistant/message 事件。返回 cutSeq 与丢弃区字符量；
-   *  无法选出安全边界（流里 assistant 不足）返回 null。
-   *  反向扫描在计入当前 assistant 成本**之前**判断预算——保留区起点 assistant 自身
-   *  属于保留区；超大 user 消息可能把边界推到很老的 assistant，此时丢弃区收益极小，
-   *  由调用方按 MIN_DROPPED_CHARS 放弃（评审 F5）。 */
+  /** 选 cut：保留区起点必须是 assistant/message 事件，且必须晚于流中最后一次
+   *  compaction/end——否则新压缩把旧压缩事件划进丢弃区：旧摘要在投影中凭空消失
+   *  （投影只认最后一次压缩），新摘要的输入也不含旧摘要，造成信息丢失与重复
+   *  同一 cut 的无效摘要（真机 7 次压缩 trace 中实测三次 cutSeq 相同的根因）。
+   *  返回 cutSeq 与丢弃区字符量；无法选出安全边界返回 null。
+   *  droppedChars 必须在边界确定后**正向**统计 seq <= cutSeq 的可见内容——
+   *  反向扫描途中累加的是边界右侧的保留内容（第三轮评审 F1：方向反了会让
+   *  200k 的保留区被误认成丢弃收益，压缩越压越大）。 */
   private selectCut(events: readonly EventEnvelope[]): { cutSeq: number; droppedChars: number } | null {
     const visibleCost = (e: EventEnvelope): number => {
       if (e.type === "user/message") return JSON.stringify((e.data as { message: { content: unknown } }).message.content).length;
@@ -145,26 +150,28 @@ export class ContextManager {
       if (e.type === "tool/result") return ((e.data as { content: string }).content ?? "").length;
       return 0;
     };
+    const lastCompactionSeq = [...events].reverse().find((e) => e.type === "compaction/end")?.seq ?? 0;
 
     let budget = 0;
-    let droppedChars = 0;
-    let boundary: number | null = null; // 超预算后遇到的第一条 assistant/message（保留区起点）
+    let boundary: number | null = null; // 超预算后遇到的第一条合法 assistant/message（保留区起点）
     for (let i = events.length - 1; i >= 0; i--) {
       const e = events[i]!;
-      if (e.type === "assistant/message") {
-        if (budget > this.keepChars) {
+      if (e.type === "assistant/message" && budget > this.keepChars) {
+        if (e.seq > lastCompactionSeq) {
           boundary = e.seq;
           break;
         }
-      } else {
-        droppedChars += visibleCost(e);
+        // 落在上次压缩之内的 assistant 不是合法边界：继续向前只会更老，直接放弃
+        return null;
       }
       budget += visibleCost(e);
     }
     if (boundary === null) return null;
     // 丢弃区 = 该 assistant 之前的可见事件；cutSeq 取其前一个事件的 seq（含不可见事件也无妨）
     const cutSeq = boundary - 1;
-    return cutSeq >= 1 ? { cutSeq, droppedChars } : null;
+    if (cutSeq < 1) return null;
+    const droppedChars = events.filter((e) => e.seq <= cutSeq).reduce((n, e) => n + visibleCost(e), 0);
+    return { cutSeq, droppedChars };
   }
 }
 

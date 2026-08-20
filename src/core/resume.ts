@@ -64,6 +64,17 @@ export interface ResumeOptions {
   forkAtSeq?: number;
 }
 
+/** 只读地取出 trace 的 session/start 数据（不加载 EventLog、不写任何事件）——
+ *  CLI 在 resume/fork 前先用它校验原 cwd 是否存在：校验必须发生在任何 trace 写入
+ *  或目标文件创建之前，否则失败退出会留下「成功恢复」的假象事件（第三轮评审 F3） */
+export function readSessionStart(filePath: string): SessionStartData {
+  const events = readEventFile(filePath);
+  if (events.length === 0 || events[0]!.type !== "session/start") {
+    throw new Error(`${filePath} 不是合法的 mo trace（首事件应为 session/start）`);
+  }
+  return events[0]!.data as SessionStartData;
+}
+
 /** 在已加载的 EventLog 上执行续跑对账：合成尾部缺失 result、记录状态重置、注入恢复说明。
  *  调用前提：log 由 {load:true} 构造（store 已含旧流）。 */
 export function resumeSession(log: EventLog, options: ResumeOptions): ResumeOutcome {
@@ -187,6 +198,11 @@ export function forkToFile(sourceFile: string, targetFile: string, atSeq?: numbe
   }
   if (events[0]!.type !== "session/start") {
     throw new Error(`${sourceFile} 首事件不是 session/start，不是合法的 mo trace`);
+  }
+  const sourceTailSeq = events.at(-1)!.seq;
+  if (atSeq !== undefined && atSeq > sourceTailSeq) {
+    // 与「小于首事件拒绝」对称：超尾切点记录进 session/fork 会成为虚假审计（第三轮评审 F4）
+    throw new Error(`--at ${atSeq} 超过源尾 seq（${sourceTailSeq}），拒绝执行`);
   }
   const prefix = atSeq === undefined ? events : events.filter((e) => e.seq <= atSeq);
   if (prefix.length === 0) {

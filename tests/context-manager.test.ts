@@ -130,22 +130,98 @@ describe("ContextManager（M2 compaction v0）", () => {
     expect(flat).toContain("保留的输入");
   });
 
-  it("丢弃区收益不足：放弃压缩不产生事件（评审 F5——超大单条消息场景）", async () => {
+  it("丢弃区收益不足：放弃压缩不产生事件（评审 F5 / 第三轮 F1——超大单条消息场景）", async () => {
     const log = new EventLog(null);
     log.append("session/start", { sessionId: "s", systemPrompt: "p" });
     assistant(log, "a0", 0);
-    userMsg(log, "X".repeat(1200)); // 超大 user：把保留区边界推到最老的 assistant
+    userMsg(log, "X".repeat(200_000)); // 超大 user：把保留区边界推到最老的 assistant，丢弃区为空
     assistant(log, "a1", 0);
     userMsg(log, "u2");
     assistant(log, "a2", 0);
 
     let summarizeCalls = 0;
-    const cm = new ContextManager(log, { compactAtTokens: 10, keepChars: 100, summarize: async () => { summarizeCalls++; return "SUM"; } });
+    // 只调低触发阈值；keepChars / minDroppedChars 全用默认（60000 / 2000）——
+    // 旧实现把 200k 保留区内容误统计成丢弃收益，压缩照发且越压越大
+    const cm = new ContextManager(log, { compactAtTokens: 10, summarize: async () => { summarizeCalls++; return "SUM"; } });
     const messages = await cm.messages();
-    // 丢弃区只有 a0 前的 session 内容（远小于默认 minDroppedChars=2000）：放弃压缩、
-    // 原样返回、不产生 compaction 事件（否则摘要倒贴，压完更大且每迭代重复）
     expect(summarizeCalls).toBe(0);
     expect(log.persisted().some((e) => e.type.startsWith("compaction/"))).toBe(false);
     expect(messages).toEqual(deriveMessages(log.persisted()));
+  });
+
+  it("丢弃区足够大时正常压缩：droppedChars 统计的是 cut 之前的真实内容", async () => {
+    const log = new EventLog(null);
+    log.append("session/start", { sessionId: "s", systemPrompt: "p" });
+    userMsg(log, "Y".repeat(5_000)); // 早期大消息——落在丢弃区
+    assistant(log, "a0", 0);
+    // 尾部内容超过 keepChars(100)，使边界落在 a0（保留区起点）
+    userMsg(log, `u1-${"z".repeat(60)}`);
+    assistant(log, "a1", 0);
+    userMsg(log, `u2-${"z".repeat(60)}`);
+    assistant(log, "a2", 0);
+
+    const cm = new ContextManager(log, { compactAtTokens: 10, keepChars: 100, minDroppedChars: 2_000, summarize: async () => "SUM" });
+    const messages = await cm.messages();
+    const end = log.persisted().find((e) => e.type === "compaction/end");
+    expect(end).toBeDefined();
+    // 早期 5k 消息被压掉，上下文确实变小
+    expect(JSON.stringify(messages)).not.toContain("YYYY");
+    expect(JSON.stringify(messages).length).toBeLessThan(1_000);
+  });
+
+  it("连环压缩：boundary 落在上次压缩之内时放弃（旧摘要不凭空丢失）", async () => {
+    const log = new EventLog(null);
+    log.append("session/start", { sessionId: "s", systemPrompt: "p" });
+    userMsg(log, "Y".repeat(5_000));
+    assistant(log, "a0", 0);
+    userMsg(log, `u1-${"z".repeat(60)}`);
+    assistant(log, "a1", 0);
+    userMsg(log, `u2-${"z".repeat(60)}`);
+    assistant(log, "a2", 0);
+
+    let summarizeCalls = 0;
+    const cm = new ContextManager(log, { compactAtTokens: 10, keepChars: 100, minDroppedChars: 2_000, summarize: async () => { summarizeCalls++; return `SUM-${summarizeCalls}`; } });
+    await cm.messages();
+    expect(summarizeCalls).toBe(1); // 第一次压缩正常发生
+
+    // 压缩后再追加小内容：新 assistant 处预算未超、旧 a0/a1 处才超——
+    // 但它们在上次 compaction 之内，不是合法边界 → 放弃而非重复压缩
+    userMsg(log, "u3");
+    assistant(log, "a3", 0);
+    const after = await cm.messages();
+    expect(summarizeCalls).toBe(1);
+    expect(log.persisted().filter((e) => e.type === "compaction/end")).toHaveLength(1);
+    // 上次摘要仍在上下文中（未被无声丢弃）
+    expect(JSON.stringify(after)).toContain("SUM-1");
+  });
+
+  it("连环压缩：合法路径下 cutSeq 单调递增，旧摘要融入新摘要输入", async () => {
+    const log = new EventLog(null);
+    log.append("session/start", { sessionId: "s", systemPrompt: "p" });
+    userMsg(log, "Y".repeat(5_000));
+    assistant(log, "a0", 0);
+    userMsg(log, `u1-${"z".repeat(70)}`);
+    assistant(log, "a1", 0);
+
+    const inputs: string[] = [];
+    const cm = new ContextManager(log, {
+      compactAtTokens: 10, keepChars: 100, minDroppedChars: 2_000,
+      summarize: async (text) => { inputs.push(text); return `SUM-${inputs.length}`; },
+    });
+    await cm.messages();
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toContain("YYYY"); // 第一次摘要吃到了 5k 原文
+
+    // 压缩后追加大量新内容（尾部在新 assistant 处就超预算）→ 第二次压缩合法发生
+    userMsg(log, `u2-${"w".repeat(5_000)}`);
+    assistant(log, "a2", 0);
+    userMsg(log, `u3-${"w".repeat(90)}`);
+    assistant(log, "a3", 0);
+    await cm.messages();
+    expect(inputs).toHaveLength(2);
+    // 第二次摘要的输入包含上一次摘要（旧压缩效应融入新摘要，而非凭空消失）
+    expect(inputs[1]).toContain("SUM-1");
+    const cuts = log.persisted().filter((e) => e.type === "compaction/end").map((e) => (e.data as { cutSeq: number }).cutSeq);
+    expect(cuts[1]!).toBeGreaterThan(cuts[0]!);
   });
 });

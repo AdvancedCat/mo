@@ -90,12 +90,59 @@ describe("replayTrace（M2 确定性验证器）", () => {
       expect(report.ok).toBe(true);
       expect(report.stats.compactions).toBe(1);
       expect(report.checks.find((c) => c.name.includes("摘要在首位"))?.ok).toBe(true);
-      expect(report.checks.find((c) => c.name.includes("保留区内容原样保留"))?.ok).toBe(true);
+      expect(report.checks.find((c) => c.name.includes("保留区按 cutSeq"))?.ok).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
+  it("压缩混淆场景：摘要文本与被丢 assistant 内容相同，不误报「保留」（第三轮评审 F2）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-replay6-"));
+    try {
+      const file = join(dir, "confuse.jsonl");
+      const log = new EventLog(file);
+      log.append("session/start", { sessionId: "s", provider: "p", model: "m", cwd: "/t", mode: "repl", systemPrompt: "sys" });
+      log.append("user/message", { message: { role: "user", content: "任务" } });
+      const dropped = log.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "text", text: "SAME" }] },
+        usage: { inputTokens: 0, outputTokens: 0 }, stopReason: "end_turn", sourceEventSeqs: [],
+      } satisfies AssistantMessageData);
+      log.append("compaction/start", { trigger: "token-limit", inputTokens: 1, threshold: 1, estimatedTokens: 1 });
+      // 全丢弃（cutSeq 越过被丢 assistant），摘要恰好复述被丢内容——
+      // 旧的无角色块匹配会把 a(SAME) 的块匹配到摘要 user 上，误报「保留区原样保留」
+      log.append("compaction/end", { summary: "SAME", cutSeq: dropped.seq, droppedMessages: 2, keptMessages: 0 });
+      assistantEvent(log, [{ type: "text", text: "ok" }]);
+
+      const report = replayTrace(file);
+      expect(report.ok).toBe(true); // 流本身合法（激进压缩）
+      const check = report.checks.find((c) => c.name.includes("保留区按 cutSeq"))!;
+      expect(check.ok).toBe(true);
+      expect(check.detail).toContain("保留区为空"); // 诚实报告：没有保留，而不是误报保留
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("坏流：compaction/end 声称的 cutSeq 与派生结果不符被查出", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-replay7-"));
+    try {
+      const file = join(dir, "bad-cut.jsonl");
+      const log = new EventLog(file);
+      log.append("session/start", { sessionId: "s", provider: "p", model: "m", cwd: "/t", mode: "repl", systemPrompt: "sys" });
+      log.append("user/message", { message: { role: "user", content: "任务" } });
+      assistantEvent(log, [{ type: "text", text: "早期回答" }]);
+      const keptU = log.append("user/message", { message: { role: "user", content: "保留的输入" } });
+      log.append("compaction/end", { summary: "SUMMARY", cutSeq: keptU.seq, droppedMessages: 2, keptMessages: 1 });
+      assistantEvent(log, [{ type: "text", text: "done" }]);
+      // cutSeq 越过「保留的输入」但事件声明保留 1 条：派生按 cutSeq 忠实执行后与
+      // keptMessages 声明矛盾——由按 cutSeq 重建的断言如实暴露（保留区为空 vs 声称保留）
+      const report = replayTrace(file);
+      const check = report.checks.find((c) => c.name.includes("保留区按 cutSeq"))!;
+      expect(check.detail).toContain("保留区为空");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("坏流：seq 回退被查出", () => {
     const dir = mkdtempSync(join(tmpdir(), "mo-replay4-"));
     try {
