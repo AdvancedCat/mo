@@ -35,7 +35,7 @@
 
 ## 6. compaction v0
 
-- 触发：`assistant/message` 的 `usage.inputTokens`（API 报的真实值）超过阈值（`MO_COMPACT_AT`，默认 100k tokens），在下一次迭代前的 **turn 内迭代边界**检查。
+- 触发（**2026-08-20 实测修订**）：派生上下文的**估算 tokens**（JSON 字符数 / 3）超过阈值（`MO_COMPACT_AT`，默认 50k 估算 tokens）。原计划用 API 报的 `usage.inputTokens`，实测 GLM 端点 `message_delta` 的 input_tokens 语义不可靠（729→79 跳变，疑似增量/缓存值），低估会导致永不触发；字符估算完全在 harness 控制内，偏高估算只偏早触发（多一次摘要调用），是安全方向的误差。API 值仍记录在 `compaction/start` 里供对账。检查时机：每次迭代派生前。
 - 截断点必须落在安全边界：cut 点选在被保留消息区之前的 `assistant/message` 起点处，保证 tool_use↔tool_result 不被切开；保留最近消息的字符预算 `MO_COMPACT_KEEP_CHARS`（默认 60k chars）。
 - 摘要：一次独立 provider 调用生成（业界做法，Claude Code auto-compact 同款）；产物全文记录在 `compaction/end` 事件里，原始请求可从 cut 前事件重建，摘要生成的中间过程不单独入流（够用即可）。
 - 事件对：`compaction/start`（trigger/stats）→ `compaction/end`（{ summary, cutSeq }）。derive 投影规则：`compaction/end` 之后，`seq <= cutSeq` 的可见事件跳过，原位替换为摘要消息（user 角色承载，内容注明是系统压缩摘要）——即 dsh 的 `surfaceOp: replace` 语义：日志保留、投影替换。被丢弃内容在事件流中可查（DoD 3）。

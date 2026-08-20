@@ -362,7 +362,7 @@ describe("runTurn", () => {
     };
     const log = new EventLog(null);
     log.append("user/message", { message: { role: "user", content: "早期任务指令" } });
-    const contextManager = new ContextManager(log, { compactAtTokens: 1000, keepChars: 1, summarize: (text) => Promise.resolve(`摘要(${text.length} chars)`) });
+    const contextManager = new ContextManager(log, { compactAtTokens: 10, keepChars: 1, summarize: (text) => Promise.resolve(`摘要(${text.length} chars)`) });
     const deps: LoopDeps = { log, contextManager, provider, tools: [echoTool()], gate: new AutoGate(), systemPrompt: "s", maxIterations: 5 };
 
     const reason = await runTurn(deps, new AbortController().signal);

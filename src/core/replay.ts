@@ -125,7 +125,10 @@ export function replayTrace(filePath: string): ReplayReport {
     }
 
     // resume/fork 无损断言：与「上一个派生」的公共前缀须到恢复前最后一条 assistant 为止
-    const gapResumed = events.filter((e) => e.seq > (prevAssistant?.seq ?? 0) && e.seq < a.seq && disruptors.has(e.type));
+    // （只针对 session/resume|fork——compaction 本来就是合法的投影改写，走形态断言）
+    const gapResumed = events.filter(
+      (e) => e.seq > (prevAssistant?.seq ?? 0) && e.seq < a.seq && (e.type === "session/resume" || e.type === "session/fork"),
+    );
     if (prevDerived !== null && gapResumed.length > 0) {
       const lastAssistantIdx = findLastAssistantIndex(prevDerived);
       const cp = commonPrefixLength(prevDerived, derived);
@@ -136,7 +139,7 @@ export function replayTrace(filePath: string): ReplayReport {
     }
 
     // compaction 形态断言（压缩前上下文 = 压缩事件之前的派生，不是上次调用点）
-    const gapCompacted = gapResumed.find((e) => e.type === "compaction/end");
+    const gapCompacted = events.find((e) => e.seq > (prevAssistant?.seq ?? 0) && e.seq < a.seq && e.type === "compaction/end");
     if (gapCompacted) {
       const d = gapCompacted.data as CompactionEndData;
       const beforeCompaction = deriveMessages(events.filter((e) => e.seq < gapCompacted.seq));
@@ -148,15 +151,16 @@ export function replayTrace(filePath: string): ReplayReport {
         (Array.isArray(first.content) && first.content[0]?.type === "text" && first.content[0].text === d.summary)
       );
       check(`压缩形态 @seq=${a.seq}：摘要在首位`, summaryAtHead);
-      // 保留区内容不变：压缩前派生的尾部一条（保留区最早的投影）的文本必须在压缩后上下文中原样存在；
-      // 确实压小
+      // 保留区内容不变：压缩前派生尾部一条作为整条消息在压缩后上下文中逐字节存在
+      // （消息级比较——JSON 嵌套转义会让字符串 includes 误报）；
+      // 实质丢弃：compaction/end 记录的 droppedMessages ≥ 1（不能用总量比较——压缩点之后
+      // 新增的大工具结果会让 after 总量反超 before，与压缩本身无关）
       const prevTail = beforeCompaction.at(-1);
-      const tailText = prevTail === undefined ? null
-        : typeof prevTail.content === "string" ? prevTail.content
-        : JSON.stringify(prevTail.content);
-      const keptIntact = tailText !== null && JSON.stringify(derived).includes(tailText);
-      check(`压缩形态 @seq=${a.seq}：保留区内容原样保留`, keptIntact && derived.length < beforeCompaction.length,
-        `压缩前 ${beforeCompaction.length} 条 → 压缩后 ${derived.length} 条`);
+      const tailSig = prevTail === undefined ? null : JSON.stringify(prevTail);
+      const keptIntact = tailSig !== null && derived.some((m) => JSON.stringify(m) === tailSig);
+      const droppedSomething = d.droppedMessages >= 1;
+      check(`压缩形态 @seq=${a.seq}：保留区内容原样保留`, keptIntact && droppedSomething,
+        `dropped ${d.droppedMessages} 条 · 压缩前 ${beforeCompaction.length} 条 → 压缩后 ${derived.length} 条`);
     }
 
     prevDerived = derived;

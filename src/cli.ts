@@ -126,7 +126,7 @@ async function main(): Promise<void> {
   const tools = [new PersistentBashTool({ cwd }), new StrReplaceEditorTool({ cwd })];
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
   const contextManager = new ContextManager(log, {
-    compactAtTokens: Number(process.env.MO_COMPACT_AT ?? 100_000),
+    compactAtTokens: Number(process.env.MO_COMPACT_AT ?? 50_000),
     keepChars: Number(process.env.MO_COMPACT_KEEP_CHARS ?? 60_000),
     summarize: makeProviderSummarizer(provider),
   });

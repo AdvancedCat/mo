@@ -25,7 +25,7 @@ describe("ContextManager（M2 compaction v0）", () => {
     assistant(log, "回答", 100);
 
     let summarizeCalls = 0;
-    const cm = new ContextManager(log, { compactAtTokens: 1000, summarize: async () => { summarizeCalls++; return "摘要"; } });
+    const cm = new ContextManager(log, { compactAtTokens: 10, summarize: async () => { summarizeCalls++; return "摘要"; } });
     const messages = await cm.messages();
     expect(messages).toEqual(deriveMessages(log.persisted()));
     expect(summarizeCalls).toBe(0);
@@ -42,7 +42,7 @@ describe("ContextManager（M2 compaction v0）", () => {
     userMsg(log, "最近的输入，必须保留");
     assistant(log, "最近的回答，必须保留", 999_999); // 最后一次调用报告超限
 
-    const cm = new ContextManager(log, { compactAtTokens: 1000, keepChars: 10, summarize: async () => "压缩摘要文本" });
+    const cm = new ContextManager(log, { compactAtTokens: 10, keepChars: 10, summarize: async () => "压缩摘要文本" });
     const messages = await cm.messages();
 
     // 事件对：start → end；保留区起点是 assistant（回答 B），其之前的 3 条消息被丢
@@ -72,7 +72,7 @@ describe("ContextManager（M2 compaction v0）", () => {
     assistant(log, "回答", 999_999);
 
     let summarizeCalls = 0;
-    const cm = new ContextManager(log, { compactAtTokens: 1000, keepChars: 5, summarize: async () => { summarizeCalls++; return "摘要"; } });
+    const cm = new ContextManager(log, { compactAtTokens: 10, keepChars: 5, summarize: async () => { summarizeCalls++; return "摘要"; } });
     await cm.messages();
     expect(summarizeCalls).toBe(1);
     // 再次派生（模拟下一迭代）：不得再次压缩
@@ -89,7 +89,7 @@ describe("ContextManager（M2 compaction v0）", () => {
     userMsg(log, "任务");
     assistant(log, "回答", 999_999);
 
-    const cm = new ContextManager(log, { compactAtTokens: 1000, keepChars: 5, summarize: async () => { throw new Error("summary boom"); } });
+    const cm = new ContextManager(log, { compactAtTokens: 10, keepChars: 5, summarize: async () => { throw new Error("summary boom"); } });
     const messages = await cm.messages();
     expect(JSON.stringify(messages)).toContain("早期任务"); // 未压缩
     const err = log.persisted().find((e) => e.type === "agent/error")!;
@@ -117,7 +117,7 @@ describe("ContextManager（M2 compaction v0）", () => {
     } satisfies AssistantMessageData);
     log.append("tool/result", { callId: "t_keep", toolName: "bash", content: "保留的结果", isError: false, durationMs: 1 });
 
-    const cm = new ContextManager(log, { compactAtTokens: 1000, keepChars: 5, summarize: async () => "摘要" });
+    const cm = new ContextManager(log, { compactAtTokens: 10, keepChars: 5, summarize: async () => "摘要" });
     const messages = await cm.messages();
     const flat = JSON.stringify(messages);
     // 丢弃区只含最早的 user；保留区起点 assistant（t_old）与其 result **成对出现**——

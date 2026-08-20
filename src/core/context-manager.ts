@@ -3,9 +3,13 @@
  *
  * - 内存无第二状态（ADR-0003 决策 4）：本类不缓存 messages，每次调用都从事件流
  *   全量派生；只持有阈值配置与摘要生成函数。
- * - 触发：最后一条 assistant/message 的 usage.inputTokens（API 报的真实值）超过
- *   compactAtTokens 时，在下一次派生前压缩。防重复触发同样从事件判断——
- *   最后一条 compaction/end 之后没有新的 assistant/message 就不再压（纯事件推理，无内存态）。
+ * - 触发：当前派生上下文的**估算 tokens**（JSON 字符数 / 3，中文密集场景的保守折中）
+ *   超过 compactAtTokens 时，在下一次派生前压缩。不用 API 报的 inputTokens 触发——
+ *   GLM 端点 message_delta 的 input_tokens 语义不可靠（实测有 729→79 的跳变，疑似增量/缓存值），
+ *   低估会永不触发；字符估算完全在 harness 控制内，偏早触发只多一次摘要调用，安全。
+ *   API 的 inputTokens 仍记录在 compaction/start 里供对账。
+ *   防重复触发从事件判断：最后一条 compaction/end 之后没有新的 assistant/message
+ *   就不再压（纯事件推理，无内存态）。
  * - cut 点约束：保留区起点必须是一条 assistant/message 事件（串行执行下，
  *   assistant 边界保证 tool_use 与其 result 不被切开——A_{k-1} 与它的 results 都在界前被丢）。
  * - 压缩作为事件入流（compaction/start → compaction/end {summary, cutSeq}），
@@ -31,7 +35,7 @@ export interface ContextManagerOptions {
   summarize: SummarizeFn;
 }
 
-const DEFAULT_COMPACT_AT_TOKENS = 100_000;
+const DEFAULT_COMPACT_AT_TOKENS = 50_000;
 const DEFAULT_KEEP_CHARS = 60_000;
 
 /** 旧上下文序列化给摘要模型：文本全量、工具调用与结果截断（细节进不了摘要也不该进） */
@@ -79,16 +83,17 @@ export class ContextManager {
   /** 派生当前消息序列；超限时先执行 compaction（事件入流）再重新派生 */
   async messages(signal?: AbortSignal): Promise<Message[]> {
     const events = this.log.persisted();
-    if (!this.shouldCompact(events)) return deriveMessages(events);
+    const current = deriveMessages(events);
+    if (!this.shouldCompact(events, current)) return current;
 
     const cutSeq = this.selectCut(events);
-    if (cutSeq === null) return deriveMessages(events);
+    if (cutSeq === null) return current;
 
-    const before = deriveMessages(events);
     this.log.append("compaction/start", {
       trigger: "token-limit",
       inputTokens: lastInputTokens(events) ?? 0,
       threshold: this.compactAtTokens,
+      estimatedTokens: estimateTokens(current),
     });
 
     // 丢弃区消息序列化 → 模型摘要；被摘要的原文可从 cut 前事件完整重建（决策 §6）
@@ -99,23 +104,22 @@ export class ContextManager {
     } catch (err) {
       if (signal?.aborted) throw err;
       this.log.append("agent/error", { stage: "compaction", message: `摘要生成失败，本轮跳过压缩：${String(err instanceof Error ? err.message : err)}` });
-      return before;
+      return current;
     }
 
     this.log.append("compaction/end", {
       summary: `[conversation compacted — earlier context summarized below]\n${summary}`,
       cutSeq,
       droppedMessages: dropped.length,
-      keptMessages: before.length - dropped.length,
+      keptMessages: current.length - dropped.length,
     });
     return deriveMessages(this.log.persisted());
   }
 
-  /** 触发条件：真实 inputTokens 超阈值，且最后一条 assistant 在最后一条 compaction/end 之后
-   *  （否则刚压完还没有新的大请求，避免重复触发） */
-  private shouldCompact(events: readonly EventEnvelope[]): boolean {
-    const tokens = lastInputTokens(events);
-    if (tokens === null || tokens <= this.compactAtTokens) return false;
+  /** 触发条件：估算 tokens 超阈值，且最后一条 assistant 在最后一条 compaction/end 之后
+   *  （否则刚压完还没有新的大上下文，避免重复触发） */
+  private shouldCompact(events: readonly EventEnvelope[], current: readonly Message[]): boolean {
+    if (estimateTokens(current) <= this.compactAtTokens) return false;
     const lastAssistantSeq = [...events].reverse().find((e) => e.type === "assistant/message")?.seq ?? 0;
     const lastCompactionSeq = [...events].reverse().find((e) => e.type === "compaction/end")?.seq ?? 0;
     return lastAssistantSeq > lastCompactionSeq;
@@ -150,13 +154,19 @@ export class ContextManager {
   }
 }
 
-/** 流中最后一条 assistant/message 报告的 inputTokens（无则 null） */
+/** 流中最后一条 assistant/message 报告的 inputTokens（无则 null；仅供 compaction/start 对账记录） */
 function lastInputTokens(events: readonly EventEnvelope[]): number | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
     if (e.type === "assistant/message") return (e.data as AssistantMessageData).usage.inputTokens;
   }
   return null;
+}
+
+/** 上下文规模估算：JSON 字符数 / 3（中文密集时 1 token ≈ 1.5–2 字符、英文 ≈ 4 字符的保守折中）。
+ *  偏高估算 → 偏早触发，代价只是多一次摘要调用，安全方向的误差。 */
+function estimateTokens(messages: readonly Message[]): number {
+  return Math.ceil(JSON.stringify(messages).length / 3);
 }
 
 /** 用真实 provider 生成摘要（CLI 装配用）：一次无工具的小请求，收集全部 text 块 */

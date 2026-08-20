@@ -204,9 +204,11 @@ export interface ContextInjectData {
 
 export interface CompactionStartData {
   trigger: "token-limit";
-  /** 触发时上一次响应报告的 inputTokens 与阈值 */
+  /** 触发时上次响应报告的 inputTokens（GLM 端点语义不可靠，仅对账记录）与阈值 */
   inputTokens: number;
   threshold: number;
+  /** 触发时派生上下文的估算 tokens（JSON 字符数/3）——实际触发依据 */
+  estimatedTokens: number;
 }
 
 export interface CompactionEndData {
