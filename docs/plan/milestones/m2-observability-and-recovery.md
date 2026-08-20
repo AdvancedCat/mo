@@ -1,6 +1,6 @@
 # M2 — 可观测与可恢复
 
-- 状态：未开始
+- 状态：🚧 进行中（2026-08-20 开工；开工决策见 [docs/decisions/2026-08-20-m2-kickoff-decisions.md](../../decisions/2026-08-20-m2-kickoff-decisions.md)）
 - 预估周期：~2 周
 - 前置依赖：M1 完成
 
