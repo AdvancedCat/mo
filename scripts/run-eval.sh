@@ -14,7 +14,11 @@ MO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TASKS_ROOT="$MO_ROOT/docs/eval/tasks"
 TRACES_DIR="$MO_ROOT/traces"
 TASK_TIMEOUT_SECS="${MO_EVAL_TIMEOUT_SECS:-600}"
-: "${MO_API_KEY:?需要设置 MO_API_KEY（GLM Coding Plan 的 key）}"
+# MO_API_KEY 缺省时从仓库根 .env 读取（与 cli 的 loadDotEnv 同源同格式）
+if [ -z "${MO_API_KEY:-}" ] && [ -f "$MO_ROOT/.env" ]; then
+  set -a; . "$MO_ROOT/.env"; set +a
+fi
+: "${MO_API_KEY:?需要设置 MO_API_KEY（环境变量，或在仓库根 .env 写入 MO_API_KEY=...）}"
 
 mkdir -p "$TRACES_DIR"
 STAMP="$(date +%Y%m%d-%H%M%S)"

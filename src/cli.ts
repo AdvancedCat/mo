@@ -17,6 +17,7 @@ import { AutoGate, CliGate, type PermissionGate } from "./permissions/gate.ts";
 import { CliRenderer } from "./render/cli.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { parseArgs, UnknownArgError, USAGE, type CliArgs } from "./args.ts";
+import { loadDotEnv } from "./env.ts";
 
 const DEFAULT_MODEL = "glm-5.3";
 
@@ -31,10 +32,12 @@ async function main(): Promise<void> {
     }
     throw err;
   }
+  // 仓库根的 .env 提供持久化配置（已被 gitignore；显式环境变量优先）
+  loadDotEnv(join(import.meta.dirname, "..", ".env"));
   const cwd = process.cwd();
   const apiKey = args.apiKey ?? process.env.MO_API_KEY ?? process.env.ANTHROPIC_AUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
-    process.stderr.write("缺少 API key：设置 MO_API_KEY（或 ANTHROPIC_API_KEY），或用 --api-key 传入\n");
+    process.stderr.write("缺少 API key：在仓库根创建 .env 写入 MO_API_KEY=...（或设置环境变量，或用 --api-key 传入）\n");
     process.exit(2);
   }
   const baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
