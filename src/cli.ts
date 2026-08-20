@@ -6,8 +6,9 @@
  */
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import readline from "node:readline";
+import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { EventLog } from "./core/event-log.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
@@ -22,6 +23,11 @@ import { loadDotEnv } from "./env.ts";
 const DEFAULT_MODEL = "glm-5.3";
 
 async function main(): Promise<void> {
+  const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
+  if (nodeMajor < 22) {
+    process.stderr.write(`mo 需要 Node ≥ 22（ADR-0001），当前 ${process.versions.node}\n`);
+    process.exit(2);
+  }
   let args: CliArgs;
   try {
     args = parseArgs(process.argv.slice(2));
@@ -33,7 +39,9 @@ async function main(): Promise<void> {
     throw err;
   }
   // 仓库根的 .env 提供持久化配置（已被 gitignore；显式环境变量优先）
-  loadDotEnv(join(import.meta.dirname, "..", ".env"));
+  // 用 fileURLToPath 而非 import.meta.dirname：后者 Node 20.11+ 才有，
+  // 在 18 上是 undefined，会让 join 抛出难以定位的 TypeError
+  loadDotEnv(join(fileURLToPath(new URL("../", import.meta.url)), ".env"));
   const cwd = process.cwd();
   const apiKey = args.apiKey ?? process.env.MO_API_KEY ?? process.env.ANTHROPIC_AUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
@@ -53,7 +61,10 @@ async function main(): Promise<void> {
 
   // 装配（依赖全部在此注入，内核零感知）
   const log = new EventLog(traceFile);
-  const renderer = new CliRenderer();
+  // 全进程唯一的 readline 接口：REPL 提问与权限确认共用（一个 stdin 只能挂一个
+  // readline，否则两个接口都回显，按键出现两遍——见 render/cli.ts 文件头注释）
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const renderer = new CliRenderer(rl);
   log.subscribe((event) => renderer.handle(event));
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
   const tools = [new PersistentBashTool({ cwd }), new StrReplaceEditorTool({ cwd })];
@@ -64,11 +75,16 @@ async function main(): Promise<void> {
   log.append("session/start", { sessionId, provider: provider.name, model, cwd, mode });
 
   let turnController: AbortController | null = null;
-  process.on("SIGINT", () => {
-    // 回合进行中：中止当前回合；空闲（REPL 等待输入由 readline 处理）：这里兜底退出
+  const onInterrupt = () => {
+    // 回合进行中：中止当前回合；空闲：退出
     if (turnController) turnController.abort();
-    else process.exit(130);
-  });
+    else {
+      process.stdout.write("\n再见\n");
+      process.exit(0);
+    }
+  };
+  process.on("SIGINT", onInterrupt); // 非原始模式下的 Ctrl-C（回合执行中）
+  rl.on("SIGINT", onInterrupt); // readline 原始模式下读入的 Ctrl-C（提问等待中）
 
   const runOneTurn = async (userText: string): Promise<string> => {
     log.append("user/message", { message: { role: "user", content: userText } });
@@ -87,42 +103,24 @@ async function main(): Promise<void> {
   if (mode === "print") {
     const reason = await runOneTurn(args.prompt!);
     process.stdout.write(`\n[trace: ${traceFile} · turn: ${reason}]\n`);
+    rl.close();
     process.exit(reason === "completed" ? 0 : 1);
   }
 
-  // REPL
+  // REPL：异步提问循环（与权限确认共用同一个 rl，串行无争用）
   process.stdout.write(`mo 已启动 · ${model} · trace: ${traceFile}\n（/exit 退出 · Ctrl-C 中止当前回合）\n`);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: "❯ " });
-  rl.on("SIGINT", () => {
-    if (turnController) turnController.abort();
-    else {
-      process.stdout.write("\n再见\n");
-      process.exit(0);
-    }
-  });
-  rl.on("line", async (line) => {
-    const text = line.trim();
+  for (;;) {
+    const text = (await rl.question("❯ ")).trim();
     if (text === "/exit" || text === "exit") {
       rl.close();
       process.exit(0);
     }
-    if (text.length === 0) {
-      rl.prompt();
-      return;
-    }
-    rl.pause();
-    try {
-      await runOneTurn(text);
-    } finally {
-      rl.resume();
-      rl.prompt();
-    }
-  });
-  rl.on("close", () => process.exit(0));
-  rl.prompt();
+    if (text.length === 0) continue;
+    await runOneTurn(text);
+  }
 }
 
 main().catch((err) => {
-  process.stderr.write(`致命错误：${String(err)}\n`);
+  process.stderr.write(`致命错误：${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
   process.exit(1);
 });

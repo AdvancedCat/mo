@@ -42,9 +42,13 @@ dsh 用 PTY + marker，我们用 pipe + marker（`src/tools/bash.ts`）。回顾
 
 **踩到的坑（按疼的程度排序）：**
 
-1. **macOS 自带 bash 3.2 的多字节变量名 bug**：`"$work）"`（变量后跟全角括号）把 `）` 吞进变量名，报 `unbound variable`，eval runner 首轮直接崩在 T003。bash 3.2 无 UTF-8 感知的变量名扫描，`/bin/bash` 到今天还是 3.2.57。教训：**shell 脚本里变量一律 `${var}` 花括号**，尤其后跟 CJK 标点时。
-2. **`node --test test/`（目录带尾斜杠）在此 Node 版本被当模块名解析**，报 `Cannot find module .../test`。统一改成显式文件路径。又一个"两可写法只有一个能跑"的案例。
-3. **shell 本体死亡**（模型跑 `exit`、或超时被 SIGKILL）：必须落一条面向模型的错误并允许下次调用自动重启，否则后续所有调用挂死在 `stdin.write`。dsh 的"超时重置 shell"文案语义照搬。
+1. **一个 stdin 挂两个 readline 接口，按键回显两遍**（用户报告：按一个 y 出现 `yy`）。REPL 接口 `pause()` 后权限确认又新建接口，新接口构造把共享 stdin 重新 resume，两个接口都处于 terminal 回显模式，各回显一次。修复：全进程共享一个接口（cli.ts 创建、注入渲染层，REPL 与提问串行复用）。Node 文档明言"每个输入流一个 readline 接口"，但 pause 的语义（暂停的是共享流而非本接口的监听）让它很容易踩。
+2. **`import.meta.dirname` 是 Node 20.11+ 才有**：在 Node 18 上是 `undefined`，`join(undefined, …)` 抛出的 TypeError 与真实原因（版本不符）毫无关联，排查极难（本次还叠加了 `script` 新 shell 的 PATH 差异制造了"时灵时不灵"的假象）。两个修复：改用全版本可用的 `fileURLToPath(new URL(...))`；启动加 Node ≥ 22 守卫给出人话报错——engines 字段只是声明，不 enforcement。
+3. **macOS 自带 bash 3.2 的多字节变量名 bug**：`"$work）"`（变量后跟全角括号）把 `）` 吞进变量名，报 `unbound variable`，eval runner 首轮直接崩在 T003。教训：**shell 脚本里变量一律 `${var}` 花括号**，尤其后跟 CJK 标点时。
+4. **`node --test test/`（目录带尾斜杠）在此 Node 版本被当模块名解析**，报 `Cannot find module .../test`。统一改成显式文件路径。又一个"两可写法只有一个能跑"的案例。
+5. **shell 本体死亡**（模型跑 `exit`、或超时被 SIGKILL）：必须落一条面向模型的错误并允许下次调用自动重启，否则后续所有调用挂死在 `stdin.write`。dsh 的"超时重置 shell"文案语义照搬。
+
+**验证终端交互的姿势**：pty 里用 `script` 复现真实 TTY 行为，输入必须**延时**发送（`sleep N; printf 'y\n'`）——过早到达的输入会在 readline 切换终端模式（tcsetattr）时被冲掉，且 `script` 在 stdin EOF 后不向子进程转发 EOF，会让提问永久挂起。模拟输入的时序本身就是测试的一部分。
 
 ## 四、str_replace 错误消息的实测有效性
 
