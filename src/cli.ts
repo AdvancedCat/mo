@@ -72,7 +72,7 @@ async function main(): Promise<void> {
   const systemPrompt = buildSystemPrompt(cwd, model);
   const mode = args.prompt !== undefined ? "print" : "repl";
 
-  log.append("session/start", { sessionId, provider: provider.name, model, cwd, mode });
+  log.append("session/start", { sessionId, provider: provider.name, model, cwd, mode, systemPrompt });
 
   let turnController: AbortController | null = null;
   const onInterrupt = () => {
@@ -108,15 +108,23 @@ async function main(): Promise<void> {
   }
 
   // REPL：异步提问循环（与权限确认共用同一个 rl，串行无争用）
-  process.stdout.write(`mo 已启动 · ${model} · trace: ${traceFile}\n（/exit 退出 · Ctrl-C 中止当前回合）\n`);
+  process.stdout.write(`mo 已启动 · ${model} · trace: ${traceFile}\n（/exit 或 Ctrl-D 退出 · Ctrl-C 中止当前回合）\n`);
   for (;;) {
-    const text = (await rl.question("❯ ")).trim();
-    if (text === "/exit" || text === "exit") {
+    let text: string;
+    try {
+      text = (await rl.question("❯ ")).trim();
+    } catch {
+      // stdin 关闭（Ctrl-D / EOF）：readline 会 reject 挂起中的 question，优雅退出而非报致命错误
+      process.stdout.write("\n再见\n");
+      process.exit(0);
+    }
+    if (text === "/exit") {
       rl.close();
       process.exit(0);
     }
     if (text.length === 0) continue;
     await runOneTurn(text);
+    process.stdout.write("\n"); // 回合输出与下一个提示符之间保底换行（模型回答常无尾换行）
   }
 }
 

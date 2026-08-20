@@ -77,3 +77,11 @@ loop 165 行（警示线内）；接缝层共 ~1690 行：provider 322 / tools 5
 - derive 的配对守卫只修最后一条 assistant 消息（串行执行下的充分假设，M3 并行时要重审）
 - 事件文件内 seq 有空洞（chunk 消耗 seq 不落盘）——已在代码注释文档化，M2 若落 chunk 自然消除
 - mini-eval 5/5 区分度不足，M2 按只增不换补难任务
+
+### 收尾后自查补记（2026-08-20）
+
+M1 收尾后的严格自查发现三项缺口，均已当日修复（详见对应 commit 与 `docs/eval/runs/` 修订记录）：
+
+1. **系统提示词未落盘**——违反 ADR-0003 明文（「系统提示词……全部入流」），且含日期/git 快照等会话期信息、事后无法从代码重建，是 M2 replay 的硬前提。已修复：`session/start` 事件携带 `systemPrompt` 全文。此缺口在实现时与收盘自查时均未被发现，暴露事件 schema 缺乏与 ADR 的对照检查。
+2. **REPL 模式从未真机验证**（所有实测都在 `-p` 模式）。补测 5 场景（多轮/Ctrl-C 两阶段/Ctrl-D/y-n 回显）发现两个真 bug 并修复：权限提问挂起时 Ctrl-C 无法打断 `rl.question` 导致回合卡死（改为渲染层自管行等待者 + gate 接收 signal，fail-closed deny 回喂）；Ctrl-D 优雅退出缺失。
+3. **tag 后核心代码变更未回归**——收尾 tag 后又有 src 改动（.env、readline 修复）但未重跑 mini-eval，基线与代码版本脱钩。已用最终任务集单批次完整重跑钉死基线并迁移 tag。

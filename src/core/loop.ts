@@ -123,7 +123,7 @@ async function executeToolCall(
   log.append("permission/request", { callId: use.id, toolName: use.name, inputPreview });
   let decision: Awaited<ReturnType<PermissionGate["request"]>>;
   try {
-    decision = await gate.request({ toolName: use.name, inputPreview });
+    decision = await gate.request({ toolName: use.name, inputPreview }, signal);
   } catch (err) {
     decision = { kind: "deny", reason: `approval channel failed: ${String(err)}` }; // fail-closed
   }

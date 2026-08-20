@@ -52,7 +52,6 @@ for task_dir in "${TASK_DIRS[@]}"; do
   ( sleep "$TASK_TIMEOUT_SECS" && kill -INT "$mo_pid" 2>/dev/null && sleep 5 && kill -9 "$mo_pid" 2>/dev/null ) &
   watchdog=$!
   wait "$mo_pid" 2>/dev/null
-  mo_exit=$?
   { kill "$watchdog" 2>/dev/null && wait "$watchdog" 2>/dev/null; }
   elapsed=$(( $(date +%s) - start ))
 

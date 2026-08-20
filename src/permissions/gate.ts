@@ -13,25 +13,27 @@ export interface PermissionCallInfo {
   inputPreview: string;
 }
 
-export type PermissionDecision =
-  | { kind: "allow"; auto?: boolean }
-  | { kind: "deny"; reason: string };
+export type PermissionDecision = { kind: "allow"; auto?: boolean } | { kind: "deny"; reason: string };
 
 export interface PermissionGate {
-  request(info: PermissionCallInfo): Promise<PermissionDecision>;
+  /** signal 用于中止挂起中的交互式提问（Ctrl-C 打断回合时，提问必须可取消） */
+  request(info: PermissionCallInfo, signal?: AbortSignal): Promise<PermissionDecision>;
 }
 
-/** 实际负责与用户交互的提问函数由渲染层注入：返回 true=allow */
-export type AskFn = (info: PermissionCallInfo) => Promise<boolean>;
+/** 实际负责与用户交互的提问函数由渲染层注入：返回 true=allow；signal 中止返回 false */
+export type AskFn = (info: PermissionCallInfo, signal?: AbortSignal) => Promise<boolean>;
 
 /** 交互式门禁：把问题委托给渲染层的 ask 回调；异常视为 deny（fail-closed） */
 export class CliGate implements PermissionGate {
   constructor(private ask: AskFn) {}
 
-  async request(info: PermissionCallInfo): Promise<PermissionDecision> {
+  async request(info: PermissionCallInfo, signal?: AbortSignal): Promise<PermissionDecision> {
     try {
-      const yes = await this.ask(info);
-      return yes ? { kind: "allow" } : { kind: "deny", reason: "the user answered no" };
+      const yes = await this.ask(info, signal);
+      if (yes) return { kind: "allow" };
+      return signal?.aborted
+        ? { kind: "deny", reason: "the turn was aborted while waiting for approval" }
+        : { kind: "deny", reason: "the user answered no" };
     } catch (err) {
       return { kind: "deny", reason: `approval channel failed: ${String(err)}` };
     }

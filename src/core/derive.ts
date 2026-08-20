@@ -12,7 +12,6 @@
  */
 import type {
   AssistantMessageData,
-  ContentBlock,
   EventEnvelope,
   Message,
   ToolResultBlock,
@@ -97,16 +96,4 @@ function repairUnpairedToolUses(messages: Message[]): void {
     }
     return;
   }
-}
-
-/** 供渲染层等使用：把消息里的块拍平成文本摘要 */
-export function summarizeBlocks(content: string | ContentBlock[]): string {
-  if (typeof content === "string") return content;
-  return content
-    .map((block) => {
-      if (block.type === "text") return block.text;
-      if (block.type === "tool_use") return `${block.name}(${JSON.stringify(block.input)})`;
-      return `[tool_result ${block.isError ? "error" : "ok"}]`;
-    })
-    .join(" ");
 }

@@ -27,9 +27,40 @@ const RESULT_LINES = 12;
 
 export class CliRenderer {
   private chunkLineOpen = false;
+  /** 当前行等待者：非 null 时收到 'line' 事件即兑现；null 时到达的行被丢弃
+   *  （回合执行期间用户的按键不该漏进下一次提问） */
+  private lineWaiter: ((line: string) => void) | null = null;
 
   /** rl 是 cli.ts 创建并共享的全局唯一 readline 接口（见文件头注释） */
-  constructor(private rl: Interface) {}
+  constructor(private rl: Interface) {
+    rl.on("line", (line: string) => {
+      this.lineWaiter?.(line);
+    });
+  }
+
+  /** 打印提示并等一行输入；signal 中止时返回 null（rl.question 无法取消，故自管等待者） */
+  private async readLine(prompt: string, signal?: AbortSignal): Promise<string | null> {
+    process.stdout.write(prompt);
+    if (signal?.aborted) return null;
+    const linePromise = new Promise<string>((resolve) => {
+      this.lineWaiter = resolve;
+    });
+    if (!signal) {
+      try {
+        return await linePromise;
+      } finally {
+        this.lineWaiter = null;
+      }
+    }
+    const abortPromise = new Promise<null>((resolve) =>
+      signal.addEventListener("abort", () => resolve(null), { once: true }),
+    );
+    try {
+      return await Promise.race([linePromise, abortPromise]);
+    } finally {
+      this.lineWaiter = null;
+    }
+  }
 
   /** 订阅 KernelEvent 广播流（持久事件与瞬态 chunk 都从这里来） */
   handle(event: EventEnvelope): void {
@@ -94,11 +125,13 @@ export class CliRenderer {
     }
   }
 
-  /** 权限提问（注入给 CliGate）：渲染层承担提问（ADR-0007 决策 2） */
-  readonly ask: AskFn = async (info: PermissionCallInfo): Promise<boolean> => {
+  /** 权限提问（注入给 CliGate）：渲染层承担提问（ADR-0007 决策 2）；
+   *  signal 中止（回合被 Ctrl-C 打断）时立即放弃提问，fail-closed 交由 gate 返回 deny */
+  readonly ask: AskFn = async (info: PermissionCallInfo, signal?: AbortSignal): Promise<boolean> => {
     this.finishChunkLine();
     for (;;) {
-      const answer = await this.rl.question(`允许执行 ${BOLD}${info.toolName}${RESET} ${info.inputPreview} ? [y/N] `);
+      const answer = await this.readLine(`允许执行 ${BOLD}${info.toolName}${RESET} ${info.inputPreview} ? [y/N] `, signal);
+      if (answer === null) return false;
       const a = answer.trim().toLowerCase();
       if (a === "y" || a === "yes") return true;
       if (a === "n" || a === "no" || a === "") return false;

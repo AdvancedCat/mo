@@ -85,6 +85,11 @@ export interface SessionStartData {
   model: string;
   cwd: string;
   mode: "repl" | "print";
+  /**
+   * 本次会话使用的系统提示词原文（ADR-0003：系统提示词属于必须入流的信息）。
+   * 内含日期与 git 快照等会话期信息，事后无法从代码重建——replay/resume 的硬前提。
+   */
+  systemPrompt: string;
 }
 
 export interface UserMessageData {
