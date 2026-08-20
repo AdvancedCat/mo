@@ -121,12 +121,16 @@ async function main(): Promise<void> {
     resumeBanner = `已恢复会话 ${outcome.originalSessionId} · 加载 ${outcome.eventsLoaded} 事件` +
       (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "");
   } else if (args.forkFile) {
-    // 同上：先校验源 trace 的原 cwd，再创建目标文件（失败不留半成品）
+    // 同上：先校验源 trace 的原 cwd，再创建目标文件（失败不留半成品）。
+    // 显式 --trace 的相对路径必须在 chdir **之前**按启动目录解析——
+    // 否则用户在 A 目录传 ./fork.jsonl，文件会落到原会话目录 B（第四轮评审 F3）；
+    // 默认路径（未显式指定）仍按原会话目录生成——新会话与原会话同仓库
     const source = resolve(args.forkFile);
+    const explicitTarget = args.traceFile !== undefined ? resolve(cwd, args.traceFile) : undefined;
     const start = readSessionStart(source);
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
-    traceFile = args.traceFile ? resolve(args.traceFile) : join(cwd, "traces", `${sessionId}.jsonl`);
+    traceFile = explicitTarget ?? join(cwd, "traces", `${sessionId}.jsonl`);
     const copied = forkToFile(source, traceFile, args.forkAt);
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "fork", ...(args.forkAt !== undefined ? { forkAtSeq: args.forkAt } : {}) });

@@ -36,3 +36,7 @@
 第三轮评审修复（droppedChars 正向统计、连环压缩 cut 单调约束、replay 按 cutSeq 重建断言等，见 `docs/decisions/2026-08-20-m2-review-round3-adoption.md`）后重跑：**5/5 通过**（T001 60s / T002 33s / T003 24s / T004 26s / T005 63s），5 条 trace replay 门禁全通过。无退化。
 
 另：修复后的压缩压力测试（低阈值）多次尝试均未再触发压缩——落在「丢弃区收益不足，正确放弃」分支，这正是第二轮 F5 假修复被纠正后的预期行为（旧版本因统计方向错误才频繁误压）。
+
+## 第四轮评审修复后回归（2026-08-20 深夜）
+
+撕裂恢复回归修复（readSessionStart 只读首行）、replay 期望区间、fork 路径基准、连环压缩收益口径（见 `docs/decisions/2026-08-20-m2-review-round4-adoption.md`）后重跑：**5/5 通过 · 0 FAIL**，5 条 trace replay 门禁全通过。撕裂尾行 + 相对 --trace 路径另做真机验证通过。

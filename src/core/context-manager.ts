@@ -92,10 +92,18 @@ export class ContextManager {
     if (!this.shouldCompact(events, current)) return current;
 
     const cut = this.selectCut(events);
-    // 丢弃区收益不足时放弃（评审 F5）：超大单条消息把边界推到很老的 assistant 时，
-    // 丢弃区可能只有几个字符，压完反而更大且每次迭代重复无效摘要；
-    // 放弃后随新消息进来，超大消息终将退出保留区再压
-    if (cut === null || cut.droppedChars < this.minDroppedChars) return current;
+    if (cut === null) return current;
+
+    // 丢弃区消息序列化 → 模型摘要；被摘要的原文可从 cut 前事件完整重建（决策 §6）。
+    // 连环压缩时 cut 前含上一次 compaction/end，其摘要作为消息参与投影——
+    // 上次摘要的要点自然融入新摘要（决策 §6 假设的实现保障）
+    const dropped = deriveMessages(events.filter((e) => e.seq <= cut));
+
+    // 收益门槛按**当前投影中真正将被移除的部分**计算（第四轮评审 F4）：
+    // dropped 的派生结果就是摘要的实际输入——连环压缩时旧事件已被上次摘要替换，
+    // 按原始事件求和会把已丢弃的历史再次计入，虚高收益绕过门槛（实测 312 字符
+    // 的真实输入带着 3000+ 的历史计数触发了压缩）
+    if (JSON.stringify(dropped).length < this.minDroppedChars) return current;
 
     this.log.append("compaction/start", {
       trigger: "token-limit",
@@ -104,10 +112,6 @@ export class ContextManager {
       estimatedTokens: estimateTokens(current),
     });
 
-    // 丢弃区消息序列化 → 模型摘要；被摘要的原文可从 cut 前事件完整重建（决策 §6）。
-    // 连环压缩时 cut 前含上一次 compaction/end，其摘要作为消息参与投影——
-    // 上次摘要的要点自然融入新摘要（决策 §6 假设的实现保障）
-    const dropped = deriveMessages(events.filter((e) => e.seq <= cut.cutSeq));
     let summary: string;
     try {
       summary = await this.summarize(serializeForSummary(dropped), signal);
@@ -119,7 +123,7 @@ export class ContextManager {
 
     this.log.append("compaction/end", {
       summary: `[conversation compacted — earlier context summarized below]\n${summary}`,
-      cutSeq: cut.cutSeq,
+      cutSeq: cut,
       droppedMessages: dropped.length,
       keptMessages: current.length - dropped.length,
     });
@@ -139,11 +143,9 @@ export class ContextManager {
    *  compaction/end——否则新压缩把旧压缩事件划进丢弃区：旧摘要在投影中凭空消失
    *  （投影只认最后一次压缩），新摘要的输入也不含旧摘要，造成信息丢失与重复
    *  同一 cut 的无效摘要（真机 7 次压缩 trace 中实测三次 cutSeq 相同的根因）。
-   *  返回 cutSeq 与丢弃区字符量；无法选出安全边界返回 null。
-   *  droppedChars 必须在边界确定后**正向**统计 seq <= cutSeq 的可见内容——
-   *  反向扫描途中累加的是边界右侧的保留内容（第三轮评审 F1：方向反了会让
-   *  200k 的保留区被误认成丢弃收益，压缩越压越大）。 */
-  private selectCut(events: readonly EventEnvelope[]): { cutSeq: number; droppedChars: number } | null {
+   *  返回 cutSeq（丢弃 seq <= cutSeq 的可见事件）；无法选出安全边界返回 null。
+   *  收益判断不在本函数做——必须基于派生后的丢弃区（见 messages）。 */
+  private selectCut(events: readonly EventEnvelope[]): number | null {
     const visibleCost = (e: EventEnvelope): number => {
       if (e.type === "user/message") return JSON.stringify((e.data as { message: { content: unknown } }).message.content).length;
       if (e.type === "assistant/message") return JSON.stringify((e.data as AssistantMessageData).message.content).length;
@@ -169,9 +171,7 @@ export class ContextManager {
     if (boundary === null) return null;
     // 丢弃区 = 该 assistant 之前的可见事件；cutSeq 取其前一个事件的 seq（含不可见事件也无妨）
     const cutSeq = boundary - 1;
-    if (cutSeq < 1) return null;
-    const droppedChars = events.filter((e) => e.seq <= cutSeq).reduce((n, e) => n + visibleCost(e), 0);
-    return { cutSeq, droppedChars };
+    return cutSeq >= 1 ? cutSeq : null;
   }
 }
 

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog, readEventFile } from "../src/core/event-log.ts";
-import { forkToFile, resumeSession } from "../src/core/resume.ts";
+import { forkToFile, readSessionStart, resumeSession } from "../src/core/resume.ts";
 import { deriveMessages } from "../src/core/derive.ts";
 import type { AssistantMessageData, EventEnvelope } from "../src/core/types.ts";
 
@@ -125,6 +125,26 @@ describe("resumeSession（M2 恢复）", () => {
       // 再加载一次：两次恢复的事件都在流里，且第二次恢复可见第一次的 session/resume
       const log2 = new EventLog(file, { load: true });
       expect(log2.persisted().filter((e) => e.type === "session/resume")).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("撕裂尾行不阻断 readSessionStart（第四轮评审 F1——kill -9 恢复的前置检查）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-r4f1-"));
+    try {
+      const file = join(dir, "torn.jsonl");
+      const log = new EventLog(file);
+      log.append("session/start", { sessionId: "s-orig", provider: "p", model: "m", cwd: dir, mode: "repl", systemPrompt: "中文提示词" });
+      log.append("user/message", { message: { role: "user", content: "任务" } });
+      // kill -9 撕裂尾行：readSessionStart 只读首行，必须照常返回
+      writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from('{"type":"turn/st')]));
+
+      const start = readSessionStart(file);
+      expect(start.sessionId).toBe("s-orig");
+      expect(start.cwd).toBe(dir);
+      expect(start.systemPrompt).toBe("中文提示词");
+      // 文件未被修改（物理修复仍归 EventLog load）
+      expect(readFileSync(file, "utf8").endsWith('{"type":"turn/st')).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -178,12 +178,16 @@ export function replayTrace(filePath: string): ReplayReport {
         (Array.isArray(first.content) && first.content[0]?.type === "text" && first.content[0].text === d.summary)
       );
       check(`压缩形态 @seq=${a.seq}：摘要在首位`, summaryAtHead);
-      // 保留区按 cutSeq 重建验证（第三轮评审 F2）：期望保留后缀 = cut 之后、压缩事件
-      // 之前的可见事件派生（压缩发生在迭代边界，此后至下次调用前无新增可见事件）；
-      // derived 必须逐字节等于 [摘要] + 期望——角色与完整块顺序都在比较范围内，
-      // 不允许无角色的跨消息块匹配（会放过「摘要恰好复述被丢内容」的混淆）。
-      // 唯一容差：期望首条是 user 时允许与摘要合并（连续 user 归一），此时其余条仍逐字节一致
-      const expected = deriveMessages(events.filter((e) => e.seq > d.cutSeq && e.seq < gapCompacted.seq));
+      // 保留区按 cutSeq 重建验证（第三轮评审 F2，第四轮评审 F2 修正区间）：
+      // 期望 = cut 之后、下一次模型调用之前的全部可见事件派生——**含压缩之后、
+      // 调用之前追加的事件**（resume 注入的 context/inject、新 user 消息等），
+      // 否则「压缩后立即中断并恢复」的合法轨迹会被误判为确定性失败。
+      // 排除 compaction/end 自身：含它会让期望派生做替换投影、把摘要算进期望，
+      // 断言退化为自比较。derived 必须逐字节等于 [摘要] + 期望——角色与完整块顺序
+      // 都在比较范围内；唯一容差：期望首条是 user 时允许与摘要合并（连续 user 归一）
+      const expected = deriveMessages(
+        events.filter((e) => e.seq > d.cutSeq && e.seq < a.seq && e.type !== "compaction/end"),
+      );
       let retainedOk: boolean;
       let retainedDetail: string;
       if (expected.length === 0) {

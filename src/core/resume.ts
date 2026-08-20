@@ -13,7 +13,7 @@
  * systemPrompt 沿用原 session/start 里落盘的版本——日志=事实：重新生成会让日期等
  * 会话期信息与流中记录不一致，破坏 replay 确定性。
  */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readEventFile, type EventLog } from "./event-log.ts";
 import type { AssistantMessageData, EventEnvelope, SessionStartData } from "./types.ts";
@@ -66,13 +66,30 @@ export interface ResumeOptions {
 
 /** 只读地取出 trace 的 session/start 数据（不加载 EventLog、不写任何事件）——
  *  CLI 在 resume/fork 前先用它校验原 cwd 是否存在：校验必须发生在任何 trace 写入
- *  或目标文件创建之前，否则失败退出会留下「成功恢复」的假象事件（第三轮评审 F3） */
+ *  或目标文件创建之前，否则失败退出会留下「成功恢复」的假象事件（第三轮评审 F3）。
+ *  只解析首行（字节级找首个换行）——kill -9 留下的撕裂尾行天然不影响首事件，
+ *  严禁在这里抛「尾行不完整」：那会在 EventLog 的容错加载运行之前阻断恢复
+ *  （第四轮评审 F1）。物理修复仍由 EventLog({load:true}) 在 cwd 校验通过后执行 */
 export function readSessionStart(filePath: string): SessionStartData {
-  const events = readEventFile(filePath);
-  if (events.length === 0 || events[0]!.type !== "session/start") {
-    throw new Error(`${filePath} 不是合法的 mo trace（首事件应为 session/start）`);
+  if (!existsSync(filePath)) {
+    throw new Error(`${filePath} 不存在，无法恢复/分叉`);
   }
-  return events[0]!.data as SessionStartData;
+  const buf = readFileSync(filePath);
+  const nl = buf.indexOf(0x0a);
+  const firstLine = (nl === -1 ? buf : buf.subarray(0, nl)).toString("utf8").trim();
+  if (firstLine.length === 0) {
+    throw new Error(`${filePath} 是空事件文件`);
+  }
+  let event: EventEnvelope;
+  try {
+    event = JSON.parse(firstLine) as EventEnvelope;
+  } catch (err) {
+    throw new Error(`${filePath} 首事件无法解析（${String(err instanceof Error ? err.message : err)}），不是合法的 mo trace`);
+  }
+  if (event.type !== "session/start") {
+    throw new Error(`${filePath} 首事件不是 session/start（实际 ${event.type}），不是合法的 mo trace`);
+  }
+  return event.data as SessionStartData;
 }
 
 /** 在已加载的 EventLog 上执行续跑对账：合成尾部缺失 result、记录状态重置、注入恢复说明。

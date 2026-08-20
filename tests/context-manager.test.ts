@@ -224,4 +224,29 @@ describe("ContextManager（M2 compaction v0）", () => {
     const cuts = log.persisted().filter((e) => e.type === "compaction/end").map((e) => (e.data as { cutSeq: number }).cutSeq);
     expect(cuts[1]!).toBeGreaterThan(cuts[0]!);
   });
+
+  it("连环压缩收益按派生口径：已被上次摘要替换的历史不再计入（第四轮评审 F4）", async () => {
+    const log = new EventLog(null);
+    log.append("session/start", { sessionId: "s", systemPrompt: "p" });
+    userMsg(log, "Y".repeat(5_000));
+    assistant(log, "a0", 0);
+    userMsg(log, `u1-${"z".repeat(70)}`);
+    assistant(log, "a1", 0);
+
+    let summarizeCalls = 0;
+    const cm = new ContextManager(log, { compactAtTokens: 10, keepChars: 100, minDroppedChars: 2_000, summarize: async () => { summarizeCalls++; return `SUM-${summarizeCalls}`; } });
+    await cm.messages();
+    expect(summarizeCalls).toBe(1); // 第一次：丢弃区 5002 chars ✓
+
+    // 压缩后追加中等内容：boundary 落在新 assistant（合法），但派生口径的丢弃区
+    // = [SUM-1, a0, u1, a1, u2(300)] ≈ 500 chars < 2000 → 放弃。
+    // 旧口径（原始事件求和）= 5000+ 历史再次计入 → 虚高触发低收益重复压缩
+    userMsg(log, `u2-${"w".repeat(300)}`);
+    assistant(log, "a2", 0);
+    userMsg(log, `u3-${"w".repeat(90)}`);
+    assistant(log, "a3", 0);
+    await cm.messages();
+    expect(summarizeCalls).toBe(1);
+    expect(log.persisted().filter((e) => e.type === "compaction/end")).toHaveLength(1);
+  });
 });

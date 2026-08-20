@@ -161,6 +161,31 @@ describe("replayTrace（M2 确定性验证器）", () => {
     }
   });
 
+  it("压缩后立即中断并恢复的合法轨迹：不被误判（第四轮评审 F2）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-replay8-"));
+    try {
+      const file = join(dir, "compact-resume.jsonl");
+      const log = new EventLog(file);
+      log.append("session/start", { sessionId: "s", provider: "p", model: "m", cwd: "/t", mode: "repl", systemPrompt: "sys" });
+      log.append("user/message", { message: { role: "user", content: "旧任务" } });
+      const oldA = log.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "text", text: "旧回答" }] },
+        usage: { inputTokens: 0, outputTokens: 0 }, stopReason: "end_turn", sourceEventSeqs: [],
+      } satisfies AssistantMessageData);
+      log.append("compaction/end", { summary: "SUMMARY", cutSeq: oldA.seq, droppedMessages: 2, keptMessages: 0 });
+      // kill -9 后恢复：注入说明 + 新 user → 下一次 assistant
+      const resumed = new EventLog(file, { load: true });
+      resumeSession(resumed, { reason: "resume" });
+      resumed.append("user/message", { message: { role: "user", content: "新任务" } });
+      assistantEvent(resumed, [{ type: "text", text: "done" }]);
+
+      const report = replayTrace(file);
+      expect(report.ok).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("历史被改写的流：增量一致性断言失败（篡改旧 user 消息内容）", () => {
     const dir = mkdtempSync(join(tmpdir(), "mo-replay5-"));
     try {
