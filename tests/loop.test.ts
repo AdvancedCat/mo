@@ -76,7 +76,7 @@ describe("runTurn", () => {
     const reason = await runTurn(deps, new AbortController().signal);
     expect(reason).toBe("completed");
 
-    // 事件序列完整且顺序正确
+    // 事件序列完整且顺序正确（tool/started 在权限放行后、result 前入流——未知结果窗口的边界）
     const types = log.persisted().map((e) => e.type);
     expect(types).toEqual([
       "user/message",
@@ -84,6 +84,7 @@ describe("runTurn", () => {
       "assistant/message",
       "permission/request",
       "permission/decision",
+      "tool/started",
       "tool/result",
       "assistant/message",
       "turn/end",
@@ -296,5 +297,35 @@ describe("runTurn", () => {
     expect(reason).toBe("completed");
     const result = log.persisted().find((e) => e.type === "tool/result")!;
     expect(result.data).toMatchObject({ isError: true, content: expect.stringContaining("crashed") });
+  });
+
+  it("超长工具结果：入流前截断保留头尾，并带截断标注", async () => {
+    const huge = `HEAD-MARKER\n${"x".repeat(80_000)}\nTAIL-MARKER`;
+    const provider = new ScriptedProvider([chunksForToolUse("c1", "echo_tool", {}), chunksForText("done")]);
+    const { deps, log } = makeDeps(provider, [echoTool(() => ({ content: huge }))]);
+
+    await runTurn(deps, new AbortController().signal);
+    const result = log.persisted().find((e) => e.type === "tool/result")!;
+    const content = (result.data as { content: string }).content;
+    expect(content.length).toBeLessThan(40_000);
+    expect(content).toContain("HEAD-MARKER");
+    expect(content).toContain("TAIL-MARKER");
+    expect(content).toContain("result truncated");
+    // 回喂给模型的内容同样是被截断后的（第二跳请求验证）
+    const second = provider.calls[1]!;
+    const blocks = second.messages.at(-1)!.content as Array<{ type: string; content?: string }>;
+    expect(blocks[0]!.content).toBe(content);
+  });
+
+  it("tool/started 携带完整 input 入流（未知结果窗口的左边界）", async () => {
+    const provider = new ScriptedProvider([chunksForToolUse("c1", "echo_tool", { command: "ls -la" }), chunksForText("done")]);
+    const { deps, log } = makeDeps(provider, [echoTool()]);
+
+    await runTurn(deps, new AbortController().signal);
+    const started = log.persisted().find((e) => e.type === "tool/started")!;
+    expect(started.data).toEqual({ callId: "c1", toolName: "echo_tool", input: { command: "ls -la" } });
+    // started 在 result 之前
+    const types = log.persisted().map((e) => e.type);
+    expect(types.indexOf("tool/started")).toBeLessThan(types.indexOf("tool/result"));
   });
 });

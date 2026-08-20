@@ -98,6 +98,21 @@ export async function runTurn(deps: LoopDeps, signal: AbortSignal): Promise<Turn
 const CANCELLED_RESULT =
   "Tool call not executed: the turn was aborted before this call ran. Re-issue the call if it is still needed.";
 
+/** 工具结果入流前的兜底截断（第二道防线；工具内部截断是第一道，如 bash 的 16k）——
+ *  防单条超长结果把事件文件与上下文撑爆。保留头尾：banner/路径信息在头，错误与结论在尾 */
+const MAX_RESULT_CHARS = 32_000;
+
+function truncateResult(content: string): string {
+  if (content.length <= MAX_RESULT_CHARS) return content;
+  const half = MAX_RESULT_CHARS / 2;
+  const total = content.length;
+  return (
+    `[result truncated: ${total} characters, showing the FIRST ${half} and the LAST ${half}. ` +
+    `The full text is lost from the trace — narrow the command output (grep/head/tail) or read the relevant file directly.]\n` +
+    `${content.slice(0, half)}\n…[${total - MAX_RESULT_CHARS} characters omitted]…\n${content.slice(total - half)}`
+  );
+}
+
 async function executeToolCall(
   deps: LoopDeps,
   use: ToolUseBlock,
@@ -106,26 +121,35 @@ async function executeToolCall(
 ): Promise<void> {
   const { log, gate, tools } = deps;
 
-  const writeResult = (content: string, isError: boolean, durationMs = 0) => {
-    log.append("tool/result", { callId: use.id, toolName: use.name, content, isError, durationMs });
+  const writeResult = (content: string, isError: boolean, durationMs = 0, origin: "executed" | "cancelled" | "unknown" = "executed") => {
+    log.append("tool/result", {
+      callId: use.id,
+      toolName: use.name,
+      content: truncateResult(content),
+      isError,
+      durationMs,
+      origin,
+    });
   };
 
   // 回合已取消（取消发生在更早的工具调用或流式阶段）：不发起权限请求、不执行，
   // 落盘 cancelled result 维持配对——取消是回合级打断，须与「用户拒绝单个调用」区分开
   if (signal.aborted) {
-    writeResult(CANCELLED_RESULT, true);
+    writeResult(CANCELLED_RESULT, true, 0, "cancelled");
     return;
   }
 
   // pi 规则：截断消息（max_tokens）里的 tool call 一律不执行，坏参数同理——回喂可自纠错的错误
   if (use.inputError) {
-    writeResult(`Tool call not executed: invalid arguments. ${use.inputError}. Re-issue the call with valid JSON arguments.`, true);
+    writeResult(`Tool call not executed: invalid arguments. ${use.inputError}. Re-issue the call with valid JSON arguments.`, true, 0, "cancelled");
     return;
   }
   if (stopReason === "max_tokens") {
     writeResult(
       "Tool call not executed: the assistant message was truncated (stop_reason=max_tokens) before this call was complete. Re-issue the call.",
       true,
+      0,
+      "cancelled",
     );
     return;
   }
@@ -148,13 +172,13 @@ async function executeToolCall(
 
   // 批准等待期间回合被取消（CliGate 打断提问会 deny、AutoGate 无视 signal 仍 allow）：统一不执行
   if (signal.aborted) {
-    writeResult(CANCELLED_RESULT, true);
+    writeResult(CANCELLED_RESULT, true, 0, "cancelled");
     return;
   }
 
   if (decision.kind === "deny") {
     // deny 文案面向模型（ADR-0007 评审吸收）：模型看得懂才可能改道
-    writeResult(`the user rejected tool "${use.name}" (${decision.reason})`, true);
+    writeResult(`the user rejected tool "${use.name}" (${decision.reason})`, true, 0, "cancelled");
     return;
   }
 
@@ -163,9 +187,15 @@ async function executeToolCall(
     writeResult(
       `Unknown tool "${use.name}". Available tools: ${tools.map((t) => t.name).join(", ")}.`,
       true,
+      0,
+      "cancelled",
     );
     return;
   }
+
+  // 「未知结果」窗口的左边界（M2 恢复语义）：started 入流之后、result 入流之前被 kill，
+  // 副作用是否发生不可判定——resume 时据此合成 unknown result 回喂
+  log.append("tool/started", { callId: use.id, toolName: use.name, input: use.input });
 
   const started = Date.now();
   try {

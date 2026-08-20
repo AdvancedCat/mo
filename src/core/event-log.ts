@@ -3,16 +3,32 @@
  *
  * - append()：写盘 + 广播（渲染层订阅的就是这条广播流，即 ADR-0002 的 KernelEvent 流）。
  * - broadcast()：瞬态事件（流式 chunk），只广播不落盘，但同样消耗 seq——
- *   这样 assistant/message 的 sourceEventSeqs 能引用 chunk 的因果链，M2 若决定落 chunk 无需改信封。
+ *   这样 assistant/message 的 sourceEventSeqs 能引用 chunk 的因果链（M2 决策：chunk 不落盘，
+ *   该字段的语义是「本进程内的因果链」，跨进程为悬空引用，仅供审计）。
  *   代价是文件内 seq 有空洞，重放只保证单调不保证连续。
+ * - 加载恢复（M2）：构造传 { load: true } 时从文件重建 store 与 nextSeq，
+ *   新事件续写在同一条流上。kill -9 可能留下半行（尾部撕裂）：容忍并截掉，
+ *   只允许最后一行残缺——中间行损坏视为文件损坏，抛错。
  * - 内存中不持有任何不可从事件流重建的状态（ADR-0003 决策 4）：
  *   deriveMessages() 只吃 persisted() 的快照。
  */
-import { appendFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, readFileSync, existsSync, mkdirSync, statSync, truncateSync } from "node:fs";
 import { dirname } from "node:path";
-import type { EventEnvelope } from "./types.ts";
+import { EVENT_SCHEMA_VERSION, type EventEnvelope } from "./types.ts";
 
 type Listener = (event: EventEnvelope) => void;
+
+export interface EventLogLoadOptions {
+  /** true：从 filePath 重建 store 与 nextSeq（resume/fork 启动路径） */
+  load?: boolean;
+}
+
+export class EventLogLoadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EventLogLoadError";
+  }
+}
 
 export class EventLog {
   private filePath: string | null;
@@ -21,10 +37,20 @@ export class EventLog {
   private nextSeq = 1;
 
   /** filePath 传 null 表示纯内存模式（测试用） */
-  constructor(filePath: string | null) {
+  constructor(filePath: string | null, options: EventLogLoadOptions = {}) {
     this.filePath = filePath;
     if (filePath) {
       mkdirSync(dirname(filePath), { recursive: true });
+      if (options.load) {
+        const { events, truncatedBytes } = readEventFileTolerant(filePath);
+        validateLoaded(events, filePath);
+        this.store = events;
+        this.nextSeq = (events.at(-1)?.seq ?? 0) + 1;
+        // 尾部撕裂：物理截掉残缺行，否则后续 append 会拼在半行后面把文件写坏
+        if (truncatedBytes !== null) {
+          truncateSync(filePath, statSync(filePath).size - truncatedBytes);
+        }
+      }
     }
   }
 
@@ -55,7 +81,7 @@ export class EventLog {
   }
 
   private makeEvent(type: string, data: unknown): EventEnvelope {
-    return { type, seq: this.nextSeq++, time: new Date().toISOString(), data };
+    return { type, seq: this.nextSeq++, time: new Date().toISOString(), v: EVENT_SCHEMA_VERSION, data };
   }
 
   private notify(event: EventEnvelope): void {
@@ -70,11 +96,50 @@ export class EventLog {
   }
 }
 
-/** 从 JSONL 文件重放全部事件（M2 resume 的地基，测试也用它验证落盘往返） */
+/** 从 JSONL 文件重放全部事件（resume/fork 的地基，测试也用它验证落盘往返） */
 export function readEventFile(filePath: string): EventEnvelope[] {
   if (!existsSync(filePath)) return [];
-  return readFileSync(filePath, "utf8")
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .map((line) => JSON.parse(line) as EventEnvelope);
+  return splitLines(readFileSync(filePath, "utf8")).map((line) => JSON.parse(line) as EventEnvelope);
+}
+
+/**
+ * 宽容读取：mo 写的每行都以 \n 结尾，故「文件不以 \n 结尾」即意味着最后一行是
+ * kill -9 留下的残缺写——无论其内容是否恰好可解析，一律丢弃（语义简单且安全：
+ * 宁少一条事件，不让 store 与物理文件不一致）。中间行损坏则报文件损坏。
+ * 返回被丢弃的尾部字节数（null = 无撕裂）——调用方据此物理截断文件。
+ */
+function readEventFileTolerant(filePath: string): { events: EventEnvelope[]; truncatedBytes: number | null } {
+  if (!existsSync(filePath)) return { events: [], truncatedBytes: null };
+  const raw = readFileSync(filePath, "utf8");
+  if (raw.length === 0) return { events: [], truncatedBytes: null };
+  const lines = splitLines(raw);
+  let truncatedBytes: number | null = null;
+  if (!raw.endsWith("\n")) {
+    const last = lines.pop()!;
+    truncatedBytes = Buffer.byteLength(last, "utf8");
+  }
+  try {
+    return { events: lines.map((line) => JSON.parse(line) as EventEnvelope), truncatedBytes };
+  } catch (err) {
+    throw new EventLogLoadError(`${filePath} 中间行损坏（非尾部撕裂）：${String(err)}`);
+  }
+}
+
+function splitLines(raw: string): string[] {
+  return raw.split("\n").filter((line) => line.length > 0);
+}
+
+/** 加载校验：首事件必须是 session/start；seq 严格单调（空洞合法——chunk 不落盘） */
+function validateLoaded(events: EventEnvelope[], filePath: string): void {
+  if (events.length === 0) {
+    throw new EventLogLoadError(`${filePath} 是空事件文件，无可恢复的会话`);
+  }
+  if (events[0]!.type !== "session/start") {
+    throw new EventLogLoadError(`${filePath} 首事件不是 session/start（实际 ${events[0]!.type}），不是合法的 mo trace`);
+  }
+  for (let i = 1; i < events.length; i++) {
+    if (events[i]!.seq <= events[i - 1]!.seq) {
+      throw new EventLogLoadError(`${filePath} seq 非单调：第 ${i} 条 seq=${events[i]!.seq}，前一条 seq=${events[i - 1]!.seq}`);
+    }
+  }
 }

@@ -21,7 +21,8 @@ const ALWAYS_INTERACTIVE = new Set([
 /** 裸启动会进 REPL 的解释器：带参数（-e/-c/脚本）时无害，整条命令就是它时拦截 */
 const BARE_REPL = new Set(["node", "python", "python3", "irb", "pry", "lua", "R"]);
 
-/** 输出截断上限（字符）——对齐 dsh 的 16000；截断保留尾部（错误与结论通常在尾部） */
+/** 输出截断上限（字符）——对齐 dsh 的 16000；超限时保留头尾各半（M2 决策：
+ *  banner/路径线索在头部，错误与结论在尾部，只留尾会丢前者的可读性） */
 const MAX_OUTPUT_CHARS = 16_000;
 
 export interface BashToolOptions {
@@ -40,7 +41,7 @@ Usage notes:
 - DO NOT use it for reading, writing or editing files — use the str_replace_editor tool instead. Its output has line numbers and its edits are exact-match; grep/find/sed/echo through bash are error-prone substitutes.
 - If multiple commands are independent, issue them as separate bash calls. If they depend on each other, chain them in one call with &&.
 - Interactive commands (vim, less, top, ssh, mysql, bare python/node REPL...) are rejected — use non-interactive alternatives (cat or str_replace_editor view, head/tail, batch modes).
-- Output longer than ${MAX_OUTPUT_CHARS} characters is truncated to the TAIL. When you see a truncation notice, narrow the output with grep/head/tail or redirect to a file and view the relevant part.
+- Output longer than ${MAX_OUTPUT_CHARS} characters is truncated, keeping the FIRST and LAST halves. When you see a truncation notice, narrow the output with grep/head/tail or redirect to a file and view the relevant part.
 - Non-zero exit codes are reported as an error with the exit code appended; fix the command or investigate the output before retrying blindly.`;
 
   readonly parameters = {
@@ -217,11 +218,12 @@ Usage notes:
 
   private truncate(text: string): string {
     if (text.length <= MAX_OUTPUT_CHARS) return text;
+    const half = MAX_OUTPUT_CHARS / 2;
     const total = text.length;
     return (
-      `[output truncated: showing the LAST ${MAX_OUTPUT_CHARS} of ${total} characters. ` +
+      `[output truncated: showing the FIRST ${half} and the LAST ${half} of ${total} characters. ` +
       `Narrow it down — grep for what you need, or use head/tail/sed -n 'N,Mp' to view a specific range.]\n` +
-      text.slice(total - MAX_OUTPUT_CHARS)
+      `${text.slice(0, half)}\n…[${total - MAX_OUTPUT_CHARS} characters omitted]…\n${text.slice(total - half)}`
     );
   }
 
