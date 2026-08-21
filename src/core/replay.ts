@@ -49,13 +49,6 @@ function commonPrefixLength(a: Message[], b: Message[]): number {
   return i;
 }
 
-/** 求两个消息序列的最长公共尾部长度 */
-function commonSuffixLength(a: Message[], b: Message[]): number {
-  let i = 0;
-  while (i < a.length && i < b.length && JSON.stringify(a[a.length - 1 - i]) === JSON.stringify(b[b.length - 1 - i])) i++;
-  return i;
-}
-
 /** 消息内容规范化为块列表（string → 单 text 块）：连续 user 归一只改形状不改块内容 */
 function blocksOf(m: Message): ContentBlock[] {
   return typeof m.content === "string" ? [{ type: "text", text: m.content }] : [...m.content];

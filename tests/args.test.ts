@@ -61,6 +61,14 @@ describe("parseArgs", () => {
     });
   });
 
+  it("--resume 与 --trace 组合明确报错：续写的是原文件，--trace 无处安放（第六轮评审 F2）", () => {
+    expect(() => parseArgs(["--resume", "a.jsonl", "--trace", "b.jsonl"])).toThrow(/--resume/);
+  });
+
+  it("--fork 与 --trace 组合合法（显式分叉目标，与 --resume 的拒绝形成对照）", () => {
+    expect(parseArgs(["--fork", "a.jsonl", "--trace", "b.jsonl"]).traceFile).toBe("b.jsonl");
+  });
+
   it("未知参数抛出 UnknownArgError", () => {
     expect(() => parseArgs(["--nope"])).toThrow(UnknownArgError);
     try {

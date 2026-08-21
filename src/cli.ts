@@ -4,7 +4,6 @@
  * 职责只有装配：解析参数 → 建事件日志/provider/工具/门禁/渲染 → 把它们交给 runLoop。
  * REPL 与 -p（一次性，eval 自动化用）两种入口共享同一内核。
  */
-import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
@@ -52,6 +51,27 @@ function chdirToSessionCwd(originalCwd: string): void {
   }
 }
 
+/** 环境变量值非法（第六轮评审 F1）：由 main 捕获后打印并 exit(2)，与 UnknownArgError 同模式 */
+export class InvalidEnvValueError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidEnvValueError";
+  }
+}
+
+/** 数值环境变量解析（第六轮评审 F1）：MO_COMPACT_AT=50k 之类 typo 解析为 NaN 后，
+ *  阈值比较恒 false、压缩被**静默禁用**且无任何告警——非法值必须当场报错退出。
+ *  空串视为未配置（.env 模板残留），返回 fallback。 */
+export function envPositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new InvalidEnvValueError(`${name} 需要正整数，当前值「${raw}」无法解析`);
+  }
+  return value;
+}
+
 async function main(): Promise<void> {
   const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
   if (nodeMajor < 22) {
@@ -93,13 +113,25 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
+  // 数值配置尽早校验（第六轮评审 F1）：非法值在这里退出，而不是等到压缩静默失效时才发现
+  let compactAtTokens: number;
+  let compactKeepChars: number;
+  try {
+    compactAtTokens = envPositiveInt("MO_COMPACT_AT", 50_000);
+    compactKeepChars = envPositiveInt("MO_COMPACT_KEEP_CHARS", 60_000);
+  } catch (err) {
+    if (err instanceof InvalidEnvValueError) {
+      process.stderr.write(`${err.message}\n`);
+      process.exit(2);
+    }
+    throw err;
+  }
   // 模型解析：resume/fork 时沿用原 trace 的 session/start.model（第五轮评审 F3）——
   // 环境变量或默认值变化会造成静默模型漂移，systemPrompt 声明旧模型而实际用新模型，
   // 事件流也无法解释；显式 --model 与原模型不同则明确拒绝
   let model = args.model ?? process.env.MO_MODEL ?? DEFAULT_MODEL;
 
   const sessionId = `${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
-  mkdirSync(join(cwd, "traces"), { recursive: true });
 
   // 装配（依赖全部在此注入，内核零感知）。
   // resume/fork 共用 EventLog({load:true}) 启动路径（M2），systemPrompt 沿用流中
@@ -140,7 +172,8 @@ async function main(): Promise<void> {
     // 同上：先校验源 trace 的原 cwd，再创建目标文件（失败不留半成品）。
     // 显式 --trace 的相对路径必须在 chdir **之前**按启动目录解析——
     // 否则用户在 A 目录传 ./fork.jsonl，文件会落到原会话目录 B（第四轮评审 F3）；
-    // 默认路径（未显式指定）仍按原会话目录生成——新会话与原会话同仓库
+    // 默认路径（未显式指定）仍按原会话目录生成——新会话与原会话同仓库；
+    // 目录由 forkToFile/EventLog 构造器按需创建（cli 层已不做无条件 mkdir——第六轮评审 F3）
     const source = resolve(args.forkFile);
     const explicitTarget = args.traceFile !== undefined ? resolve(cwd, args.traceFile) : undefined;
     const start = readSessionStart(source);
@@ -171,8 +204,8 @@ async function main(): Promise<void> {
   const tools = [new PersistentBashTool({ cwd }), new StrReplaceEditorTool({ cwd })];
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
   const contextManager = new ContextManager(log, {
-    compactAtTokens: Number(process.env.MO_COMPACT_AT ?? 50_000),
-    keepChars: Number(process.env.MO_COMPACT_KEEP_CHARS ?? 60_000),
+    compactAtTokens,
+    keepChars: compactKeepChars,
     summarize: makeProviderSummarizer(provider),
   });
 

@@ -109,6 +109,11 @@ export function parseArgs(argv: string[]): CliArgs {
   if (args.resumeFile && args.forkFile) {
     throw new UnknownArgError("--resume 与 --fork 互斥，一次只能选一种启动方式");
   }
+  if (args.resumeFile && args.traceFile) {
+    // resume 续写的就是原 trace 文件，--trace 无处安放；静默忽略会让用户误以为写进了新文件（第六轮评审 F2）。
+    // --fork 与 --trace 是合法组合（显式分叉目标），见 cli.ts 的 explicitTarget
+    throw new UnknownArgError("--resume 在原 trace 上续写，不支持 --trace（要新开文件请用 --fork --trace）");
+  }
   if (args.replayFile && (args.resumeFile || args.forkFile || args.prompt !== undefined)) {
     throw new UnknownArgError("--replay 是独立验证模式，不与 --resume/--fork/-p 组合");
   }

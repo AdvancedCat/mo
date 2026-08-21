@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog, EventLogLoadError, readEventFile } from "../src/core/event-log.ts";
@@ -42,6 +42,18 @@ describe("EventLog", () => {
       expect(persisted.map((e: EventEnvelope) => e.seq)).toEqual([1, 3]);
       // persisted() 快照一致
       expect(log.persisted().map((e) => e.type)).toEqual(["user/message", "turn/start"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("父目录不存在时构造器自动创建（cli 层已不做无条件 mkdir traces/——第六轮评审 F3）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-log-"));
+    try {
+      const file = join(dir, "nested/deep/s.jsonl");
+      const log = new EventLog(file);
+      log.append("turn/start", {});
+      expect(existsSync(file)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
