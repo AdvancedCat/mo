@@ -186,6 +186,43 @@ describe("replayTrace（M2 确定性验证器）", () => {
     }
   });
 
+  it("多轮历史 + 压缩后立即恢复：恢复无损不再误判（第五轮评审 F1）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-replay9-"));
+    try {
+      const file = join(dir, "compact-resume-multi.jsonl");
+      const log = new EventLog(file);
+      log.append("session/start", { sessionId: "s", provider: "p", model: "m", cwd: "/t", mode: "repl", systemPrompt: "sys" });
+      // 两轮历史（恢复前派生中存在 assistant，触发公共前缀断言的真实验路径）
+      log.append("user/message", { message: { role: "user", content: "任务一" } });
+      const a1 = log.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "text", text: "回答一" }] },
+        usage: { inputTokens: 0, outputTokens: 0 }, stopReason: "end_turn", sourceEventSeqs: [],
+      } satisfies AssistantMessageData);
+      log.append("user/message", { message: { role: "user", content: "任务二" } });
+      const a2 = log.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "text", text: "回答二" }] },
+        usage: { inputTokens: 0, outputTokens: 0 }, stopReason: "end_turn", sourceEventSeqs: [],
+      } satisfies AssistantMessageData);
+      // 压缩：丢弃第一轮，摘要顶替；保留第二轮——恢复前基线 = [SUMMARY, 任务二, 回答二]，
+      // 公共前缀断言真正走到「覆盖最后一条 assistant（下标 2）」的实质路径
+      log.append("compaction/end", { summary: "SUMMARY", cutSeq: a1.seq, droppedMessages: 2, keptMessages: 2 });
+      // kill -9 后恢复、继续
+      const resumed = new EventLog(file, { load: true });
+      resumeSession(resumed, { reason: "resume" });
+      resumed.append("user/message", { message: { role: "user", content: "任务三" } });
+      assistantEvent(resumed, [{ type: "text", text: "done" }]);
+
+      const report = replayTrace(file);
+      expect(report.ok).toBe(true);
+      const lossless = report.checks.find((c) => c.name.startsWith("恢复无损"));
+      expect(lossless?.ok).toBe(true);
+      expect(lossless?.detail).toContain("assistant 位于 1"); // 基线 = [SUMMARY+任务二(合并), 回答二]，cp=2 > 1 覆盖到 assistant
+      void a2;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("历史被改写的流：增量一致性断言失败（篡改旧 user 消息内容）", () => {
     const dir = mkdtempSync(join(tmpdir(), "mo-replay5-"));
     try {

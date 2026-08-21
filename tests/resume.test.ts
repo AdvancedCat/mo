@@ -149,6 +149,32 @@ describe("resumeSession（M2 恢复）", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("撕裂尾行的 trace 可以 fork：残缺行不进拷贝前缀（第五轮评审 F2）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-r5f2-"));
+    try {
+      const file = join(dir, "torn.jsonl");
+      const log = new EventLog(file);
+      log.append("session/start", { sessionId: "s", provider: "p", model: "m", cwd: dir, mode: "repl", systemPrompt: "p" });
+      log.append("user/message", { message: { role: "user", content: "任务" } });
+      log.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "text", text: "中途回答" }] },
+        usage: { inputTokens: 0, outputTokens: 0 }, stopReason: "end_turn", sourceEventSeqs: [],
+      } satisfies AssistantMessageData);
+      writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from('{"type":"turn/st')]));
+
+      const target = join(dir, "fork.jsonl");
+      const copied = forkToFile(file, target);
+      expect(copied).toBe(3);
+      // 目标文件干净：无残缺行、可被 EventLog 加载
+      const forked = new EventLog(target, { load: true });
+      expect(forked.persisted().map((e) => e.type)).toEqual(["session/start", "user/message", "assistant/message"]);
+      // 源文件未被修改
+      expect(readFileSync(file, "utf8").endsWith('{"type":"turn/st')).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("forkToFile（M2 分叉）", () => {

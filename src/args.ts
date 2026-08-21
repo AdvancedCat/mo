@@ -48,6 +48,17 @@ export class UnknownArgError extends Error {
   }
 }
 
+/** 必填参数值读取（第五轮评审 F4）：缺值或把下一个 flag 当值吞掉时立即报错——
+ *  否则 `--resume` 单独出现会被当普通新会话启动，`--resume --yes` 会把 --yes 当文件路径。
+ *  只拒绝 `--` 开头的值：单横杠开头的值对 -p（prompt 内容）是合法输入 */
+const needValue = (flag: string, rest: string[]): string => {
+  const value = rest.shift();
+  if (value === undefined || value.startsWith("--")) {
+    throw new UnknownArgError(`${flag} 需要一个参数值（当前拿到：${value === undefined ? "无" : value}）`);
+  }
+  return value;
+};
+
 export function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = { yes: false };
   const rest = [...argv];
@@ -56,35 +67,35 @@ export function parseArgs(argv: string[]): CliArgs {
     switch (arg) {
       case "-p":
       case "--print":
-        args.prompt = rest.shift();
+        args.prompt = needValue(arg, rest);
         break;
       case "--yes":
       case "-y":
         args.yes = true;
         break;
       case "--model":
-        args.model = rest.shift();
+        args.model = needValue(arg, rest);
         break;
       case "--base-url":
-        args.baseUrl = rest.shift();
+        args.baseUrl = needValue(arg, rest);
         break;
       case "--api-key":
-        args.apiKey = rest.shift();
+        args.apiKey = needValue(arg, rest);
         break;
       case "--trace":
-        args.traceFile = rest.shift();
+        args.traceFile = needValue(arg, rest);
         break;
       case "--resume":
-        args.resumeFile = rest.shift();
+        args.resumeFile = needValue(arg, rest);
         break;
       case "--fork":
-        args.forkFile = rest.shift();
+        args.forkFile = needValue(arg, rest);
         break;
       case "--at":
-        args.forkAt = Number(rest.shift());
+        args.forkAt = Number(needValue(arg, rest));
         break;
       case "--replay":
-        args.replayFile = rest.shift();
+        args.replayFile = needValue(arg, rest);
         break;
       case "--help":
       case "-h":

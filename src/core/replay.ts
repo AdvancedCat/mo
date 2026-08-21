@@ -152,15 +152,20 @@ export function replayTrace(filePath: string): ReplayReport {
       }
     }
 
-    // resume/fork 无损断言：与「上一个派生」的公共前缀须到恢复前最后一条 assistant 为止
-    // （只针对 session/resume|fork——compaction 本来就是合法的投影改写，走形态断言）
+    // resume/fork 无损断言（第五轮评审 F1 修正基线）：基线必须取**恢复事件之前一刻**
+    // 的派生——若同一区间先发生了 compaction，恢复前的合法投影已是压缩后形态；
+    // 拿压缩前的 prevDerived 比较会把合法的压缩改写误归因于恢复。
+    // 只针对 session/resume|fork（compaction 走形态断言）。
+    // 覆盖到最后一条 assistant 要求公共前缀条数 > 其下标（cp = k 覆盖下标 [0,k)）
     const gapResumed = events.filter(
       (e) => e.seq > (prevAssistant?.seq ?? 0) && e.seq < a.seq && (e.type === "session/resume" || e.type === "session/fork"),
     );
-    if (prevDerived !== null && gapResumed.length > 0) {
-      const lastAssistantIdx = findLastAssistantIndex(prevDerived);
-      const cp = commonPrefixLength(prevDerived, derived);
-      const ok = lastAssistantIdx === -1 || cp >= lastAssistantIdx;
+    if (gapResumed.length > 0) {
+      const resumeEvent = gapResumed[gapResumed.length - 1]!;
+      const baseline = deriveMessages(events.filter((e) => e.seq < resumeEvent.seq));
+      const lastAssistantIdx = findLastAssistantIndex(baseline);
+      const cp = commonPrefixLength(baseline, derived);
+      const ok = lastAssistantIdx === -1 || cp > lastAssistantIdx;
       check(`恢复无损 @seq=${a.seq}`, ok,
         ok ? `公共前缀 ${cp} 条（恢复前最后一条 assistant 位于 ${lastAssistantIdx}）`
            : `公共前缀仅 ${cp} 条，恢复改写了历史（assistant 位于 ${lastAssistantIdx}）`);

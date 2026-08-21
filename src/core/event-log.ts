@@ -103,15 +103,16 @@ export function readEventFile(filePath: string): EventEnvelope[] {
 }
 
 /**
- * 宽容读取（字节级）：mo 写的每行都以 \n 结尾，故「文件不以 \n 结尾」即意味着最后一行是
- * kill -9 留下的残缺写——无论其内容是否恰好可解析，一律丢弃（语义简单且安全：
- * 宁少一条事件，不让 store 与物理文件不一致）。
+ * 宽容读取（字节级，只读不修改）：mo 写的每行都以 \n 结尾，故「文件不以 \n 结尾」
+ * 即意味着最后一行是 kill -9 留下的残缺写——无论其内容是否恰好可解析，一律丢弃
+ * （语义简单且安全：宁少一条事件，不让 store 与物理文件不一致）。
  * 必须按字节定位边界：多字节 UTF-8 字符撕裂后解码会变 �（3 字节），按解码后字符串
  * 算字节数会虚增，truncateSync 会多截掉上一条完整事件的尾部字节（评审 F1，实测会让
  * 两条 JSON 拼成一行、整条 trace 不可读）。中间行损坏则报文件损坏。
- * 返回残缺尾部的字节数（null = 无撕裂）——调用方据此物理截断文件。
+ * 返回残缺尾部的字节数（null = 无撕裂）——EventLog 构造器据此物理截断文件；
+ * 只读消费方（forkToFile 等）忽略该值即可。
  */
-function readEventFileTolerant(filePath: string): { events: EventEnvelope[]; truncatedBytes: number | null } {
+export function readEventFileTolerant(filePath: string): { events: EventEnvelope[]; truncatedBytes: number | null } {
   if (!existsSync(filePath)) return { events: [], truncatedBytes: null };
   const buf = readFileSync(filePath);
   if (buf.length === 0) return { events: [], truncatedBytes: null };

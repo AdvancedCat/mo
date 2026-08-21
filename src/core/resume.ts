@@ -15,7 +15,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { readEventFile, type EventLog } from "./event-log.ts";
+import { readEventFileTolerant, type EventLog } from "./event-log.ts";
 import type { AssistantMessageData, EventEnvelope, SessionStartData } from "./types.ts";
 
 /** 未知结果的回喂文案：教模型验证副作用，而不是盲目重试 */
@@ -209,7 +209,9 @@ export function forkToFile(sourceFile: string, targetFile: string, atSeq?: numbe
   if (existsSync(targetFile)) {
     throw new Error(`fork 目标已存在：${targetFile}（不覆盖既有 trace；用 --trace 指定一个新路径）`);
   }
-  const events = readEventFile(sourceFile);
+  // 容错读取（只读，不修改源文件）：撕裂尾行被丢弃、不进拷贝前缀——
+  // 与 --resume 的 EventLog 容错加载对齐，同一条 kill -9 trace 可恢复也可分叉（第五轮评审 F2）
+  const { events } = readEventFileTolerant(sourceFile);
   if (events.length === 0) {
     throw new Error(`${sourceFile} 是空事件文件，无法分叉`);
   }

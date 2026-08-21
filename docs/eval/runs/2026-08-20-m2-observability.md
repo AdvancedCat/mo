@@ -40,3 +40,7 @@
 ## 第四轮评审修复后回归（2026-08-20 深夜）
 
 撕裂恢复回归修复（readSessionStart 只读首行）、replay 期望区间、fork 路径基准、连环压缩收益口径（见 `docs/decisions/2026-08-20-m2-review-round4-adoption.md`）后重跑：**5/5 通过 · 0 FAIL**，5 条 trace replay 门禁全通过。撕裂尾行 + 相对 --trace 路径另做真机验证通过。
+
+## 第五轮评审修复后回归（2026-08-21）
+
+恢复基线对齐、fork 容错共享、模型沿用、参数缺值校验（见 `docs/decisions/2026-08-20-m2-review-round5-adoption.md`）后重跑：**5/5 通过**（T001 33s / T002 26s / T003 38s / T004 21s / T005 73s），5 条 trace replay 门禁全通过；撕裂 trace fork、模型沿用/拒绝切换、缺值报错均真机验证。

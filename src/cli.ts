@@ -93,7 +93,10 @@ async function main(): Promise<void> {
     process.exit(2);
   }
   const baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
-  const model = args.model ?? process.env.MO_MODEL ?? DEFAULT_MODEL;
+  // 模型解析：resume/fork 时沿用原 trace 的 session/start.model（第五轮评审 F3）——
+  // 环境变量或默认值变化会造成静默模型漂移，systemPrompt 声明旧模型而实际用新模型，
+  // 事件流也无法解释；显式 --model 与原模型不同则明确拒绝
+  let model = args.model ?? process.env.MO_MODEL ?? DEFAULT_MODEL;
 
   const sessionId = `${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
   mkdirSync(join(cwd, "traces"), { recursive: true });
@@ -108,6 +111,18 @@ async function main(): Promise<void> {
   let log: EventLog;
   let systemPrompt: string;
   let resumeBanner = "";
+
+  /** 恢复/分叉的模型沿用策略（第五轮评审 F3）：默认用原 trace 的 start.model；
+   *  显式 --model 与原模型不同时明确拒绝——静默切换会让 systemPrompt 的模型声明
+   *  与实际 provider 不符且事件流无审计记录 */
+  const applySessionModel = (start: { model?: string }): void => {
+    if (args.model !== undefined && start.model !== undefined && args.model !== start.model) {
+      process.stderr.write(`恢复/分叉不支持切换模型：原会话是 ${start.model}，传入 --model ${args.model}。\n（日志=事实：systemPrompt 与事件流都绑定原模型；确需换模型请开新会话）\n`);
+      process.exit(2);
+    }
+    if (start.model !== undefined) model = start.model;
+  };
+
   if (args.resumeFile) {
     // 先只读校验原 cwd 并切换（第三轮评审 F3）：失败必须发生在任何 trace 写入之前，
     // 否则 trace 里会留下「成功恢复」的假象事件
@@ -115,6 +130,7 @@ async function main(): Promise<void> {
     const start = readSessionStart(traceFile);
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
+    applySessionModel(start);
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "resume" });
     systemPrompt = outcome.systemPrompt;
@@ -130,6 +146,7 @@ async function main(): Promise<void> {
     const start = readSessionStart(source);
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
+    applySessionModel(start);
     traceFile = explicitTarget ?? join(cwd, "traces", `${sessionId}.jsonl`);
     const copied = forkToFile(source, traceFile, args.forkAt);
     log = new EventLog(traceFile, { load: true });
