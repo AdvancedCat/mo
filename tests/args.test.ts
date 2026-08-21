@@ -10,8 +10,19 @@ describe("parseArgs", () => {
     expect(parseArgs(["--print", "任务"])).toEqual({ yes: false, prompt: "任务" });
   });
 
-  it("-p 缺值时 prompt 为 undefined", () => {
-    expect(parseArgs(["-p"])).toEqual({ yes: false, prompt: undefined });
+  it("带值 flag 缺值时明确报错，不静默当新会话启动（第五轮评审 F4）", () => {
+    for (const flag of ["-p", "--model", "--base-url", "--api-key", "--trace", "--resume", "--fork", "--at", "--replay"]) {
+      expect(() => parseArgs([flag])).toThrow(UnknownArgError);
+    }
+  });
+
+  it("--resume 后紧跟其他 flag：不会被当作文件路径吞掉", () => {
+    expect(() => parseArgs(["--resume", "--yes"])).toThrow(/需要一个参数值/);
+    expect(() => parseArgs(["--resume", "--fork"])).toThrow(/需要一个参数值/);
+  });
+
+  it("单横杠开头的值是合法参数值（-p 的 prompt 内容不受影响）", () => {
+    expect(parseArgs(["-p", "-x"]).prompt).toBe("-x");
   });
 
   it("--yes 设置 yes 为 true", () => {
@@ -48,6 +59,14 @@ describe("parseArgs", () => {
       model: "m1",
       traceFile: "t.jsonl",
     });
+  });
+
+  it("--resume 与 --trace 组合明确报错：续写的是原文件，--trace 无处安放（第六轮评审 F2）", () => {
+    expect(() => parseArgs(["--resume", "a.jsonl", "--trace", "b.jsonl"])).toThrow(/--resume/);
+  });
+
+  it("--fork 与 --trace 组合合法（显式分叉目标，与 --resume 的拒绝形成对照）", () => {
+    expect(parseArgs(["--fork", "a.jsonl", "--trace", "b.jsonl"]).traceFile).toBe("b.jsonl");
   });
 
   it("未知参数抛出 UnknownArgError", () => {

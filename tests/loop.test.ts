@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EventLog } from "../src/core/event-log.ts";
+import { ContextManager } from "../src/core/context-manager.ts";
 import { runTurn, type LoopDeps } from "../src/core/loop.ts";
 import { deriveMessages } from "../src/core/derive.ts";
 import type { StreamChunk, ToolUseBlock } from "../src/core/types.ts";
@@ -60,7 +61,12 @@ function echoTool(impl?: (input: Record<string, unknown>) => ToolOutput | Promis
 }
 
 function makeDeps(provider: ModelProvider, tools: Tool[], gate: PermissionGate = new AutoGate(), log = new EventLog(null)) {
-  const deps: LoopDeps = { log, provider, tools, gate, systemPrompt: "test system", maxIterations: 5 };
+  // 阈值拉满：默认不触发压缩，行为与 M1 等价（压缩路径在 context-manager.test.ts 单测）
+  const contextManager = new ContextManager(log, {
+    compactAtTokens: Number.MAX_SAFE_INTEGER,
+    summarize: async () => "unused",
+  });
+  const deps: LoopDeps = { log, contextManager, provider, tools, gate, systemPrompt: "test system", maxIterations: 5 };
   log.append("user/message", { message: { role: "user", content: "do it" } });
   return { deps, log };
 }
@@ -76,7 +82,7 @@ describe("runTurn", () => {
     const reason = await runTurn(deps, new AbortController().signal);
     expect(reason).toBe("completed");
 
-    // 事件序列完整且顺序正确
+    // 事件序列完整且顺序正确（tool/started 在权限放行后、result 前入流——未知结果窗口的边界）
     const types = log.persisted().map((e) => e.type);
     expect(types).toEqual([
       "user/message",
@@ -84,6 +90,7 @@ describe("runTurn", () => {
       "assistant/message",
       "permission/request",
       "permission/decision",
+      "tool/started",
       "tool/result",
       "assistant/message",
       "turn/end",
@@ -296,5 +303,108 @@ describe("runTurn", () => {
     expect(reason).toBe("completed");
     const result = log.persisted().find((e) => e.type === "tool/result")!;
     expect(result.data).toMatchObject({ isError: true, content: expect.stringContaining("crashed") });
+  });
+
+  it("超长工具结果：入流前截断保留头尾，并带截断标注", async () => {
+    const huge = `HEAD-MARKER\n${"x".repeat(80_000)}\nTAIL-MARKER`;
+    const provider = new ScriptedProvider([chunksForToolUse("c1", "echo_tool", {}), chunksForText("done")]);
+    const { deps, log } = makeDeps(provider, [echoTool(() => ({ content: huge }))]);
+
+    await runTurn(deps, new AbortController().signal);
+    const result = log.persisted().find((e) => e.type === "tool/result")!;
+    const content = (result.data as { content: string }).content;
+    expect(content.length).toBeLessThan(40_000);
+    expect(content).toContain("HEAD-MARKER");
+    expect(content).toContain("TAIL-MARKER");
+    expect(content).toContain("result truncated");
+    // 回喂给模型的内容同样是被截断后的（第二跳请求验证）
+    const second = provider.calls[1]!;
+    const blocks = second.messages.at(-1)!.content as Array<{ type: string; content?: string }>;
+    expect(blocks[0]!.content).toBe(content);
+  });
+
+  it("tool/started 携带完整 input 入流（未知结果窗口的左边界）", async () => {
+    const provider = new ScriptedProvider([chunksForToolUse("c1", "echo_tool", { command: "ls -la" }), chunksForText("done")]);
+    const { deps, log } = makeDeps(provider, [echoTool()]);
+
+    await runTurn(deps, new AbortController().signal);
+    const started = log.persisted().find((e) => e.type === "tool/started")!;
+    expect(started.data).toEqual({ callId: "c1", toolName: "echo_tool", input: { command: "ls -la" } });
+    // started 在 result 之前
+    const types = log.persisted().map((e) => e.type);
+    expect(types.indexOf("tool/started")).toBeLessThan(types.indexOf("tool/result"));
+  });
+
+  it("压缩期间 abort：turn 以 aborted 终止而非致命退出（评审 F4）", async () => {
+    const controller = new AbortController();
+    const provider = new ScriptedProvider([chunksForToolUse("c1", "echo_tool", {})]);
+    const log = new EventLog(null);
+    log.append("user/message", { message: { role: "user", content: "go" } });
+    // 摘要被 abort 时抛 AbortError（模拟真实 provider 行为）
+    const contextManager = new ContextManager(log, {
+      compactAtTokens: 10,
+      keepChars: 1,
+      minDroppedChars: 1,
+      summarize: (_text, signal) => {
+        controller.abort();
+        const err = new Error("summarize aborted");
+        err.name = "AbortError";
+        return Promise.reject(err);
+      },
+    });
+    const deps: LoopDeps = { log, contextManager, provider, tools: [], gate: new AutoGate(), systemPrompt: "s", maxIterations: 5 };
+
+    const reason = await runTurn(deps, controller.signal);
+    expect(reason).toBe("aborted");
+    const last = log.persisted().at(-1)!;
+    expect(last.type).toBe("turn/end");
+    expect(last.data).toEqual({ reason: "aborted" });
+    // 工具不执行
+    expect(log.persisted().some((e) => e.type === "tool/started")).toBe(false);
+  });
+
+  it("上下文超限：迭代间自动压缩，第二跳请求以摘要开头（M2 compaction 集成）", async () => {
+    // 区分摘要请求（tools 为空）与正常请求的自定义 provider
+    const normalScripts = [chunksForToolUse("c1", "echo_tool", {}), chunksForText("done")];
+    const provider: ModelProvider = {
+      name: "compact-mock",
+      model: "m",
+      async *stream(request) {
+        if (request.tools.length === 0) {
+          // 摘要请求：返回固定摘要文本
+          yield { type: "block-start", index: 0, blockType: "text" };
+          yield { type: "text-delta", index: 0, text: "任务已完成一半：早期上下文摘要" };
+          yield { type: "block-end", index: 0 };
+          yield { type: "finish", reason: "end_turn" };
+          return;
+        }
+        const script = normalScripts.shift();
+        if (!script) throw new Error("no script");
+        // loop.test.ts 的 chunk 工具函数不带 usage：循环外显式追加（第一跳超限触发压缩，第二跳小值）
+        yield* script.filter((c) => c.type !== "usage");
+        yield {
+          type: "usage",
+          usage: normalScripts.length === 0 ? { inputTokens: 5, outputTokens: 5 } : { inputTokens: 999_999, outputTokens: 5 },
+        };
+      },
+    };
+    const log = new EventLog(null);
+    log.append("user/message", { message: { role: "user", content: "早期任务指令" } });
+    const contextManager = new ContextManager(log, { compactAtTokens: 10, keepChars: 1, minDroppedChars: 1, summarize: (text) => Promise.resolve(`摘要(${text.length} chars)`) });
+    const deps: LoopDeps = { log, contextManager, provider, tools: [echoTool()], gate: new AutoGate(), systemPrompt: "s", maxIterations: 5 };
+
+    const reason = await runTurn(deps, new AbortController().signal);
+    expect(reason).toBe("completed");
+
+    // 压缩事件对入流
+    expect(log.persisted().some((e) => e.type === "compaction/start")).toBe(true);
+    const end = log.persisted().find((e) => e.type === "compaction/end")!;
+    expect((end.data as { summary: string }).summary).toContain("摘要(");
+
+    // derive 尊重压缩：最终消息以摘要开头、早期指令不可见（仍在事件流中可查——DoD 3）
+    const finalMessages = deriveMessages(log.persisted());
+    expect(JSON.stringify(finalMessages[0])).toContain("摘要(");
+    expect(JSON.stringify(finalMessages)).not.toContain("早期任务指令");
+    expect(log.persisted().some((e) => e.type === "user/message" && JSON.stringify(e.data).includes("早期任务指令"))).toBe(true);
   });
 });

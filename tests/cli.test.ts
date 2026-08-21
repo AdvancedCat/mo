@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
 import type { Interface } from "node:readline/promises";
-import { startSession } from "../src/cli.ts";
+import { startSession, envPositiveInt, InvalidEnvValueError } from "../src/cli.ts";
 import { EventLog } from "../src/core/event-log.ts";
 import { CliRenderer } from "../src/render/cli.ts";
 
@@ -31,6 +31,31 @@ describe("startSession", () => {
     });
     const event = log.persisted().find((e) => e.type === "session/start")!;
     expect((event.data as { systemPrompt: string }).systemPrompt).toBe(longPrompt);
+  });
+});
+
+describe("envPositiveInt（第六轮评审 F1）", () => {
+  // 修复前行为：MO_COMPACT_AT=50k 之类 typo 解析为 NaN，比较恒 false，压缩被静默禁用无告警
+  it("缺省与空串返回 fallback（视为未配置）", () => {
+    delete process.env.MO_COMPACT_AT;
+    expect(envPositiveInt("MO_COMPACT_AT", 50_000)).toBe(50_000);
+    process.env.MO_COMPACT_AT = "";
+    expect(envPositiveInt("MO_COMPACT_AT", 50_000)).toBe(50_000);
+    delete process.env.MO_COMPACT_AT;
+  });
+
+  it("合法正整数解析", () => {
+    process.env.MO_COMPACT_AT = "30000";
+    expect(envPositiveInt("MO_COMPACT_AT", 50_000)).toBe(30_000);
+    delete process.env.MO_COMPACT_AT;
+  });
+
+  it("非法值（typo/负数/零/小数/空白）明确报错，不静默落进 NaN 路径", () => {
+    for (const bad of ["50k", "abc", "-5", "0", "1.5", " "]) {
+      process.env.MO_COMPACT_AT = bad;
+      expect(() => envPositiveInt("MO_COMPACT_AT", 50_000), `值「${bad}」应报错`).toThrow(InvalidEnvValueError);
+    }
+    delete process.env.MO_COMPACT_AT;
   });
 });
 

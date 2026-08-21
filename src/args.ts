@@ -8,6 +8,14 @@ export interface CliArgs {
   baseUrl?: string | undefined;
   apiKey?: string | undefined;
   traceFile?: string | undefined;
+  /** 从既有 trace 文件恢复会话（M2）：同一条流续写 */
+  resumeFile?: string | undefined;
+  /** 从既有 trace 文件分叉（M2）：拷贝前缀到新文件 */
+  forkFile?: string | undefined;
+  /** fork 切点（事件 seq）：保留 seq <= at 的前缀；缺省 = 整条流 */
+  forkAt?: number | undefined;
+  /** 确定性验证器（M2）：本地重放校验，不调 API 不执行工具 */
+  replayFile?: string | undefined;
 }
 
 const DEFAULT_MODEL = "glm-5.3";
@@ -17,12 +25,15 @@ export const USAGE = `mo — minimal coding agent（学习项目）
 用法：
   mo                 交互式 REPL（/exit 或 Ctrl-D 退出；Ctrl-C 中止当前回合）
   mo -p "<任务>"     一次性执行（eval/脚本用）
+  mo --resume <file>      从 trace 文件恢复会话（进程被杀后无损续跑，同一条流续写）
+  mo --fork <file> [--at <seq>]   从 trace 文件分叉出新会话（拷贝 seq<=N 前缀到新文件）
+  mo --replay <file>      确定性验证：本地重放校验事件流（不调 API、不执行工具）
 选项：
   --yes              所有工具自动放行（权限决策仍入 trace）
   --model <id>       模型 id（默认取 MO_MODEL，再默认 ${DEFAULT_MODEL}）
   --base-url <url>   API 端点（默认取 MO_BASE_URL，再默认 GLM Anthropic 兼容端点）
   --api-key <key>    API key（默认取 MO_API_KEY / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY，可写入仓库根 .env）
-  --trace <file>     trace 文件路径（默认 <cwd>/traces/<sessionId>.jsonl）
+  --trace <file>     trace 文件路径（默认 <cwd>/traces/<sessionId>.jsonl；fork 缺省时即新流位置）
 环境变量：MO_API_KEY / MO_BASE_URL / MO_MODEL（可持久化在仓库根的 .env 里，已有环境变量优先）
 `;
 
@@ -37,6 +48,17 @@ export class UnknownArgError extends Error {
   }
 }
 
+/** 必填参数值读取（第五轮评审 F4）：缺值或把下一个 flag 当值吞掉时立即报错——
+ *  否则 `--resume` 单独出现会被当普通新会话启动，`--resume --yes` 会把 --yes 当文件路径。
+ *  只拒绝 `--` 开头的值：单横杠开头的值对 -p（prompt 内容）是合法输入 */
+const needValue = (flag: string, rest: string[]): string => {
+  const value = rest.shift();
+  if (value === undefined || value.startsWith("--")) {
+    throw new UnknownArgError(`${flag} 需要一个参数值（当前拿到：${value === undefined ? "无" : value}）`);
+  }
+  return value;
+};
+
 export function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = { yes: false };
   const rest = [...argv];
@@ -45,23 +67,35 @@ export function parseArgs(argv: string[]): CliArgs {
     switch (arg) {
       case "-p":
       case "--print":
-        args.prompt = rest.shift();
+        args.prompt = needValue(arg, rest);
         break;
       case "--yes":
       case "-y":
         args.yes = true;
         break;
       case "--model":
-        args.model = rest.shift();
+        args.model = needValue(arg, rest);
         break;
       case "--base-url":
-        args.baseUrl = rest.shift();
+        args.baseUrl = needValue(arg, rest);
         break;
       case "--api-key":
-        args.apiKey = rest.shift();
+        args.apiKey = needValue(arg, rest);
         break;
       case "--trace":
-        args.traceFile = rest.shift();
+        args.traceFile = needValue(arg, rest);
+        break;
+      case "--resume":
+        args.resumeFile = needValue(arg, rest);
+        break;
+      case "--fork":
+        args.forkFile = needValue(arg, rest);
+        break;
+      case "--at":
+        args.forkAt = Number(needValue(arg, rest));
+        break;
+      case "--replay":
+        args.replayFile = needValue(arg, rest);
         break;
       case "--help":
       case "-h":
@@ -71,6 +105,23 @@ export function parseArgs(argv: string[]): CliArgs {
       default:
         throw new UnknownArgError(arg);
     }
+  }
+  if (args.resumeFile && args.forkFile) {
+    throw new UnknownArgError("--resume 与 --fork 互斥，一次只能选一种启动方式");
+  }
+  if (args.resumeFile && args.traceFile) {
+    // resume 续写的就是原 trace 文件，--trace 无处安放；静默忽略会让用户误以为写进了新文件（第六轮评审 F2）。
+    // --fork 与 --trace 是合法组合（显式分叉目标），见 cli.ts 的 explicitTarget
+    throw new UnknownArgError("--resume 在原 trace 上续写，不支持 --trace（要新开文件请用 --fork --trace）");
+  }
+  if (args.replayFile && (args.resumeFile || args.forkFile || args.prompt !== undefined)) {
+    throw new UnknownArgError("--replay 是独立验证模式，不与 --resume/--fork/-p 组合");
+  }
+  if (args.forkAt !== undefined && !args.forkFile) {
+    throw new UnknownArgError("--at 只能与 --fork 搭配使用");
+  }
+  if (args.forkAt !== undefined && (!Number.isInteger(args.forkAt) || args.forkAt < 1)) {
+    throw new UnknownArgError("--at 必须是正整数事件 seq");
   }
   return args;
 }

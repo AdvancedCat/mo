@@ -4,12 +4,14 @@
  * 职责只有装配：解析参数 → 建事件日志/provider/工具/门禁/渲染 → 把它们交给 runLoop。
  * REPL 与 -p（一次性，eval 自动化用）两种入口共享同一内核。
  */
-import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
+import { forkToFile, readSessionStart, resumeSession } from "./core/resume.ts";
+import { formatReplayReport, replayTrace } from "./core/replay.ts";
+import { ContextManager, makeProviderSummarizer } from "./core/context-manager.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { PersistentBashTool } from "./tools/bash.ts";
@@ -38,6 +40,38 @@ export function startSession(
   });
 }
 
+/** 恢复/分叉时切回原会话的工作目录（评审 F2）：系统提示词声明的是原 cwd，
+ *  工具若留在当前目录执行，模型会在错误的仓库里操作文件。目录已不存在则明确报错退出。 */
+function chdirToSessionCwd(originalCwd: string): void {
+  try {
+    process.chdir(originalCwd);
+  } catch {
+    process.stderr.write(`原会话的工作目录已不存在：${originalCwd}\n（会话绑定该目录，无法安全恢复；请在原目录下重试或先重建该目录）\n`);
+    process.exit(2);
+  }
+}
+
+/** 环境变量值非法（第六轮评审 F1）：由 main 捕获后打印并 exit(2)，与 UnknownArgError 同模式 */
+export class InvalidEnvValueError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidEnvValueError";
+  }
+}
+
+/** 数值环境变量解析（第六轮评审 F1）：MO_COMPACT_AT=50k 之类 typo 解析为 NaN 后，
+ *  阈值比较恒 false、压缩被**静默禁用**且无任何告警——非法值必须当场报错退出。
+ *  空串视为未配置（.env 模板残留），返回 fallback。 */
+export function envPositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new InvalidEnvValueError(`${name} 需要正整数，当前值「${raw}」无法解析`);
+  }
+  return value;
+}
+
 async function main(): Promise<void> {
   const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
   if (nodeMajor < 22) {
@@ -58,25 +92,109 @@ async function main(): Promise<void> {
   // 用 fileURLToPath 而非 import.meta.dirname：后者 Node 20.11+ 才有，
   // 在 18 上是 undefined，会让 join 抛出难以定位的 TypeError
   loadDotEnv(join(fileURLToPath(new URL("../", import.meta.url)), ".env"));
-  const cwd = process.cwd();
+  // 工具的实际工作目录：resume/fork 时会被切回原会话目录（chdirToSessionCwd）
+  let cwd = process.cwd();
+
+  // replay：本地确定性验证，不调 API 不执行工具，无需 API key（M2）
+  if (args.replayFile) {
+    try {
+      const report = replayTrace(resolve(args.replayFile));
+      process.stdout.write(formatReplayReport(report) + "\n");
+      process.exit(report.ok ? 0 : 1);
+    } catch (err) {
+      process.stderr.write(`replay 失败：${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    }
+  }
+
   const apiKey = args.apiKey ?? process.env.MO_API_KEY ?? process.env.ANTHROPIC_AUTH_TOKEN ?? process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     process.stderr.write("缺少 API key：在仓库根创建 .env 写入 MO_API_KEY=...（或设置环境变量，或用 --api-key 传入）\n");
     process.exit(2);
   }
   const baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
-  const model = args.model ?? process.env.MO_MODEL ?? DEFAULT_MODEL;
+  // 数值配置尽早校验（第六轮评审 F1）：非法值在这里退出，而不是等到压缩静默失效时才发现
+  let compactAtTokens: number;
+  let compactKeepChars: number;
+  try {
+    compactAtTokens = envPositiveInt("MO_COMPACT_AT", 50_000);
+    compactKeepChars = envPositiveInt("MO_COMPACT_KEEP_CHARS", 60_000);
+  } catch (err) {
+    if (err instanceof InvalidEnvValueError) {
+      process.stderr.write(`${err.message}\n`);
+      process.exit(2);
+    }
+    throw err;
+  }
+  // 模型解析：resume/fork 时沿用原 trace 的 session/start.model（第五轮评审 F3）——
+  // 环境变量或默认值变化会造成静默模型漂移，systemPrompt 声明旧模型而实际用新模型，
+  // 事件流也无法解释；显式 --model 与原模型不同则明确拒绝
+  let model = args.model ?? process.env.MO_MODEL ?? DEFAULT_MODEL;
 
   const sessionId = `${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
-  const traceFile = args.traceFile
-    ? resolve(args.traceFile)
-    : (() => {
-        mkdirSync(join(cwd, "traces"), { recursive: true });
-        return join(cwd, "traces", `${sessionId}.jsonl`);
-      })();
 
-  // 装配（依赖全部在此注入，内核零感知）
-  const log = new EventLog(traceFile);
+  // 装配（依赖全部在此注入，内核零感知）。
+  // resume/fork 共用 EventLog({load:true}) 启动路径（M2），systemPrompt 沿用流中
+  // session/start 落盘的版本（日志=事实：重新生成会让日期等会话期信息与记录不一致）。
+  // 恢复还必须回到原会话的工作目录（评审 F2）：系统提示词声明的是原 cwd，
+  // 工具若在当前目录执行，模型会在错误的仓库里操作文件。
+  // 注意 traceFile 必须在此之前完成绝对路径解析（resolve）——chdir 之后相对路径语义就变了。
+  let traceFile: string;
+  let log: EventLog;
+  let systemPrompt: string;
+  let resumeBanner = "";
+
+  /** 恢复/分叉的模型沿用策略（第五轮评审 F3）：默认用原 trace 的 start.model；
+   *  显式 --model 与原模型不同时明确拒绝——静默切换会让 systemPrompt 的模型声明
+   *  与实际 provider 不符且事件流无审计记录 */
+  const applySessionModel = (start: { model?: string }): void => {
+    if (args.model !== undefined && start.model !== undefined && args.model !== start.model) {
+      process.stderr.write(`恢复/分叉不支持切换模型：原会话是 ${start.model}，传入 --model ${args.model}。\n（日志=事实：systemPrompt 与事件流都绑定原模型；确需换模型请开新会话）\n`);
+      process.exit(2);
+    }
+    if (start.model !== undefined) model = start.model;
+  };
+
+  if (args.resumeFile) {
+    // 先只读校验原 cwd 并切换（第三轮评审 F3）：失败必须发生在任何 trace 写入之前，
+    // 否则 trace 里会留下「成功恢复」的假象事件
+    traceFile = resolve(args.resumeFile);
+    const start = readSessionStart(traceFile);
+    chdirToSessionCwd(start.cwd);
+    cwd = start.cwd;
+    applySessionModel(start);
+    log = new EventLog(traceFile, { load: true });
+    const outcome = resumeSession(log, { reason: "resume" });
+    systemPrompt = outcome.systemPrompt;
+    resumeBanner = `已恢复会话 ${outcome.originalSessionId} · 加载 ${outcome.eventsLoaded} 事件` +
+      (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "");
+  } else if (args.forkFile) {
+    // 同上：先校验源 trace 的原 cwd，再创建目标文件（失败不留半成品）。
+    // 显式 --trace 的相对路径必须在 chdir **之前**按启动目录解析——
+    // 否则用户在 A 目录传 ./fork.jsonl，文件会落到原会话目录 B（第四轮评审 F3）；
+    // 默认路径（未显式指定）仍按原会话目录生成——新会话与原会话同仓库；
+    // 目录由 forkToFile/EventLog 构造器按需创建（cli 层已不做无条件 mkdir——第六轮评审 F3）
+    const source = resolve(args.forkFile);
+    const explicitTarget = args.traceFile !== undefined ? resolve(cwd, args.traceFile) : undefined;
+    const start = readSessionStart(source);
+    chdirToSessionCwd(start.cwd);
+    cwd = start.cwd;
+    applySessionModel(start);
+    traceFile = explicitTarget ?? join(cwd, "traces", `${sessionId}.jsonl`);
+    const copied = forkToFile(source, traceFile, args.forkAt);
+    log = new EventLog(traceFile, { load: true });
+    const outcome = resumeSession(log, { reason: "fork", ...(args.forkAt !== undefined ? { forkAtSeq: args.forkAt } : {}) });
+    systemPrompt = outcome.systemPrompt;
+    resumeBanner = `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件）`;
+  } else {
+    traceFile = args.traceFile
+      ? resolve(args.traceFile)
+      : join(cwd, "traces", `${sessionId}.jsonl`);
+    log = new EventLog(traceFile);
+    systemPrompt = buildSystemPrompt(cwd, model);
+  }
+  const mode = args.prompt !== undefined ? "print" : "repl";
+
   // 全进程唯一的 readline 接口：REPL 提问与权限确认共用（一个 stdin 只能挂一个
   // readline，否则两个接口都回显，按键出现两遍——见 render/cli.ts 文件头注释）
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -85,10 +203,15 @@ async function main(): Promise<void> {
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
   const tools = [new PersistentBashTool({ cwd }), new StrReplaceEditorTool({ cwd })];
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
-  const systemPrompt = buildSystemPrompt(cwd, model);
-  const mode = args.prompt !== undefined ? "print" : "repl";
+  const contextManager = new ContextManager(log, {
+    compactAtTokens,
+    keepChars: compactKeepChars,
+    summarize: makeProviderSummarizer(provider),
+  });
 
-  startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt });
+  if (!args.resumeFile && !args.forkFile) {
+    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt });
+  }
 
   let turnController: AbortController | null = null;
   const onInterrupt = () => {
@@ -107,7 +230,7 @@ async function main(): Promise<void> {
     turnController = new AbortController();
     try {
       const reason = await runTurn(
-        { log, provider, tools, gate, systemPrompt },
+        { log, contextManager, provider, tools, gate, systemPrompt },
         turnController.signal,
       );
       return reason;
@@ -125,6 +248,7 @@ async function main(): Promise<void> {
 
   // REPL：异步提问循环（与权限确认共用同一个 rl，串行无争用）
   process.stdout.write(`mo 已启动 · ${model} · trace: ${traceFile}\n（/exit 或 Ctrl-D 退出 · Ctrl-C 中止当前回合）\n`);
+  if (resumeBanner) process.stdout.write(`${resumeBanner}\n`);
   for (;;) {
     let text: string;
     try {
