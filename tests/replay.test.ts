@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog } from "../src/core/event-log.ts";
@@ -247,6 +247,60 @@ describe("replayTrace（M2 确定性验证器）", () => {
       // 「第一次派生 + assistant」不一致……第一次派生也读到了篡改后的文件，两次都含篡改版本，
       // 因此逐字节增量仍然自洽。真正防篡改靠哈希链（Not-in-scope，v0 不做）——此处验证器行为：
       expect(report.ok).toBe(true); // 自洽（验证器只能保证派生确定性，不能防文件篡改）
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("撕裂尾行的 trace：容错验证不抛异常，残缺行不参与校验（与 resume/fork 同一容错入口）", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-replay10-"));
+    try {
+      const file = join(dir, "torn.jsonl");
+      const log = new EventLog(file);
+      log.append("session/start", { sessionId: "s", provider: "p", model: "m", cwd: "/t", mode: "repl", systemPrompt: "sys" });
+      log.append("user/message", { message: { role: "user", content: "任务" } });
+      log.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "text", text: "回答" }] },
+        usage: { inputTokens: 0, outputTokens: 0 }, stopReason: "end_turn", sourceEventSeqs: [],
+      } satisfies AssistantMessageData);
+      log.append("user/message", { message: { role: "user", content: "追问" } });
+      log.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "text", text: "再答" }] },
+        usage: { inputTokens: 0, outputTokens: 0 }, stopReason: "end_turn", sourceEventSeqs: [],
+      } satisfies AssistantMessageData);
+      // kill -9 撕裂尾行：最后一条完整事件之后拼上半行残缺 JSON
+      writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from('{"type":"turn/e')]));
+
+      // 修复前：readEventFile 严格解析直接抛 SyntaxError——kill -9 的 trace 恰是最需要
+      // replay 验证的对象，不能比 resume/fork 更脆（验证三律 3：同一容错入口）
+      const report = replayTrace(file);
+      expect(report.ok).toBe(true);
+      expect(report.stats.events).toBe(5); // 残缺尾行被丢弃，不进校验
+      expect(report.checks.find((c) => c.name.includes("尾部撕裂"))?.ok).toBe(true); // 丢弃被如实报告
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("单次模型调用的流（一问一答）：无相邻段可校验，跳过而非判失败", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-replay11-"));
+    try {
+      const file = join(dir, "single.jsonl");
+      const log = new EventLog(file);
+      log.append("session/start", { sessionId: "s", provider: "p", model: "m", cwd: "/t", mode: "repl", systemPrompt: "sys" });
+      log.append("user/message", { message: { role: "user", content: "你好" } });
+      log.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "text", text: "你好，有什么可以帮你" }] },
+        usage: { inputTokens: 5, outputTokens: 5 }, stopReason: "end_turn", sourceEventSeqs: [],
+      } satisfies AssistantMessageData);
+      log.append("turn/end", { reason: "completed" });
+
+      // 修复前：「增量一致性（至少一处）」把最简合法会话判失败——单次调用本就没有
+      // 相邻调用段，语义应为跳过；兜底检查只应针对「多次调用却一处都没校验」的漏检
+      const report = replayTrace(file);
+      expect(report.ok).toBe(true);
+      expect(report.stats.modelCalls).toBe(1);
+      expect(report.checks.find((c) => c.name.includes("至少一处"))).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

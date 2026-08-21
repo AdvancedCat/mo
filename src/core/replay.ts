@@ -5,6 +5,8 @@
  * DoD 2 的「模型收到的上下文逐字节一致」验证的是**请求侧派生的确定性**）：
  *
  * 1. 流完整性：首事件 session/start、seq 严格单调、信封形状合法；
+ *    读取与 resume/fork 共享同一容错入口（kill -9 撕裂的尾行被丢弃并在报告中注明）——
+ *    被 kill 过的 trace 恰是最需要确定性验证的对象，验证器不能比恢复路径更脆；
  * 2. 增量一致性：无 compaction/resume/fork 的相邻两次模型调用之间，上下文满足
  *    「前缀逐字节不变 + 只增」（历史不可变）——第 k+1 次派生必须逐字节等于
  *    「第 k 次派生 + assistant_k + 新增尾部」；
@@ -13,7 +15,7 @@
  * 4. compaction 形态：压缩后上下文 = [摘要] + 保留区；保留区与压缩前的尾部逐字节一致；
  * 5. 协议不变量：全流派生的消息满足 tool_use↔tool_result 全配对、无连续同角色消息。
  */
-import { readEventFile } from "./event-log.ts";
+import { readEventFileTolerant } from "./event-log.ts";
 import { deriveMessages } from "./derive.ts";
 import type { AssistantMessageData, CompactionEndData, ContentBlock, EventEnvelope, Message } from "./types.ts";
 
@@ -83,12 +85,17 @@ function blocksAppearIntact(tail: Message, after: readonly Message[]): boolean {
 }
 
 export function replayTrace(filePath: string): ReplayReport {
-  const events = readEventFile(filePath);
+  // 容错读取（只读消费方，忽略物理截断——与 resume/fork 同一入口，验证三律 3）：
+  // 撕裂尾行被丢弃而非让验证器崩溃；丢弃多少在检查项中如实报告，不静默缩水校验范围
+  const { events, truncatedBytes } = readEventFileTolerant(filePath);
   const checks: ReplayCheck[] = [];
   const check = (name: string, ok: boolean, detail?: string | undefined) => {
     if (detail === undefined) checks.push({ name, ok });
     else checks.push({ name, ok, detail });
   };
+  if (truncatedBytes !== null) {
+    check("尾部撕裂行已丢弃（与 resume/fork 容错口径一致）", true, `残缺尾行 ${truncatedBytes} 字节未参与校验`);
+  }
 
   const assistants = events.filter((e) => e.type === "assistant/message");
   const countToolUses = (e: EventEnvelope): number => {
@@ -214,7 +221,10 @@ export function replayTrace(filePath: string): ReplayReport {
     prevDerived = derived;
     prevAssistant = a;
   }
-  if (prevDerived !== null && incrementalChecks === 0 && stats.compactions + stats.resumes + stats.forks === 0) {
+  // 兜底：多次调用、无 compaction/resume/fork 干扰的流若一处增量断言都没跑过，
+  // 说明验证器漏检（断言被意外跳过），报失败。单次调用的流（一问一答）本就没有
+  // 相邻调用段可校验，合法跳过、不判失败
+  if (prevDerived !== null && stats.modelCalls >= 2 && incrementalChecks === 0 && stats.compactions + stats.resumes + stats.forks === 0) {
     check("增量一致性（至少一处）", false, "没有任何可校验的相邻调用段");
   }
 
