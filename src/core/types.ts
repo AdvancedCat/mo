@@ -136,6 +136,9 @@ export interface SessionStartData {
    * 内含日期与 git 快照等会话期信息，事后无法从代码重建——replay/resume 的硬前提。
    */
   systemPrompt: string;
+  /** provider 端点（M2 round6 记录、M3 补上）：显式 --base-url 与原值不同时
+   *  resume/fork 明确拒绝。旧流无此字段 = 未记录，不拒绝（加法演进，不 bump v） */
+  baseUrl?: string;
 }
 
 /** 子 agent 调度起点（M3）：主流里 agent 工具执行期间入流；完整事件流在子 trace 文件 */

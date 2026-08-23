@@ -14,6 +14,8 @@ export interface SessionStartInfo {
   cwd: string;
   mode: "repl" | "print" | "subagent";
   systemPrompt: string;
+  /** provider 端点（可选：子会话不单独记录——与主会话共用同一 provider 实例） */
+  baseUrl?: string;
 }
 
 export function startSession(log: EventLog, info: SessionStartInfo): void {
@@ -24,5 +26,6 @@ export function startSession(log: EventLog, info: SessionStartInfo): void {
     cwd: info.cwd,
     mode: info.mode,
     systemPrompt: info.systemPrompt,
+    ...(info.baseUrl !== undefined ? { baseUrl: info.baseUrl } : {}),
   });
 }

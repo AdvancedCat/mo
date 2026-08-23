@@ -12,7 +12,7 @@ import { EventLog } from "./core/event-log.ts";
 import { startSession } from "./core/session.ts";
 import { forkToFile, readSessionStart, resumeSession } from "./core/resume.ts";
 import { formatReplayReport, replayTrace } from "./core/replay.ts";
-import { ContextManager, makeProviderSummarizer } from "./core/context-manager.ts";
+import { ContextManager, DEFAULT_COMPACT_AT_TOKENS, DEFAULT_KEEP_CHARS, makeProviderSummarizer } from "./core/context-manager.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { PersistentBashTool } from "./tools/bash.ts";
@@ -102,13 +102,13 @@ async function main(): Promise<void> {
     process.stderr.write("缺少 API key：在仓库根创建 .env 写入 MO_API_KEY=...（或设置环境变量，或用 --api-key 传入）\n");
     process.exit(2);
   }
-  const baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
+  let baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
   // 数值配置尽早校验（第六轮评审 F1）：非法值在这里退出，而不是等到压缩静默失效时才发现
   let compactAtTokens: number;
   let compactKeepChars: number;
   try {
-    compactAtTokens = envPositiveInt("MO_COMPACT_AT", 50_000);
-    compactKeepChars = envPositiveInt("MO_COMPACT_KEEP_CHARS", 60_000);
+    compactAtTokens = envPositiveInt("MO_COMPACT_AT", DEFAULT_COMPACT_AT_TOKENS);
+    compactKeepChars = envPositiveInt("MO_COMPACT_KEEP_CHARS", DEFAULT_KEEP_CHARS);
   } catch (err) {
     if (err instanceof InvalidEnvValueError) {
       process.stderr.write(`${err.message}\n`);
@@ -145,6 +145,18 @@ async function main(): Promise<void> {
     if (start.model !== undefined) model = start.model;
   };
 
+  /** 恢复/分叉的端点沿用策略（M2 round6 记录、M3 落地；与 applySessionModel 同模式）：
+   *  显式 --base-url 与原 trace 的 session/start.baseUrl 不同时明确拒绝——静默换端点
+   *  会让后续调用打到另一个服务而无审计痕迹；未显式传入时沿用原端点（防 env 漂移）。
+   *  旧流无此字段 = 未记录，不拒绝也不沿用 */
+  const applySessionBaseUrl = (start: { baseUrl?: string }): void => {
+    if (args.baseUrl !== undefined && start.baseUrl !== undefined && args.baseUrl !== start.baseUrl) {
+      process.stderr.write(`恢复/分叉不支持切换端点：原会话是 ${start.baseUrl}，传入 --base-url ${args.baseUrl}。\n（日志=事实；确需换端点请开新会话）\n`);
+      process.exit(2);
+    }
+    if (args.baseUrl === undefined && start.baseUrl !== undefined) baseUrl = start.baseUrl;
+  };
+
   if (args.resumeFile) {
     // 先只读校验原 cwd 并切换（第三轮评审 F3）：失败必须发生在任何 trace 写入之前，
     // 否则 trace 里会留下「成功恢复」的假象事件
@@ -153,6 +165,7 @@ async function main(): Promise<void> {
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
     applySessionModel(start);
+    applySessionBaseUrl(start);
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "resume" });
     systemPrompt = outcome.systemPrompt;
@@ -170,6 +183,7 @@ async function main(): Promise<void> {
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
     applySessionModel(start);
+    applySessionBaseUrl(start);
     traceFile = explicitTarget ?? join(cwd, "traces", `${sessionId}.jsonl`);
     const copied = forkToFile(source, traceFile, args.forkAt);
     log = new EventLog(traceFile, { load: true });
@@ -227,7 +241,7 @@ async function main(): Promise<void> {
   });
 
   if (!args.resumeFile && !args.forkFile) {
-    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt });
+    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt, baseUrl });
   }
 
   let turnController: AbortController | null = null;

@@ -37,8 +37,9 @@ export interface ContextManagerOptions {
   summarize: SummarizeFn;
 }
 
-const DEFAULT_COMPACT_AT_TOKENS = 50_000;
-const DEFAULT_KEEP_CHARS = 60_000;
+/** 默认阈值（导出供 cli 装配层引用——M2 round6 记录的两处字面量收敛：单一事实来源） */
+export const DEFAULT_COMPACT_AT_TOKENS = 50_000;
+export const DEFAULT_KEEP_CHARS = 60_000;
 const DEFAULT_MIN_DROPPED_CHARS = 2_000;
 
 /** 旧上下文序列化给摘要模型：文本全量、工具调用与结果截断（细节进不了摘要也不该进） */
