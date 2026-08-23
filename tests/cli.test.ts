@@ -8,7 +8,8 @@
 import { describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
 import type { Interface } from "node:readline/promises";
-import { startSession, envPositiveInt, InvalidEnvValueError } from "../src/cli.ts";
+import { envPositiveInt, InvalidEnvValueError } from "../src/cli.ts";
+import { startSession } from "../src/core/session.ts";
 import { EventLog } from "../src/core/event-log.ts";
 import { CliRenderer } from "../src/render/cli.ts";
 

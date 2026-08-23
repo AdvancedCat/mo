@@ -9,6 +9,7 @@ import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
+import { startSession } from "./core/session.ts";
 import { forkToFile, readSessionStart, resumeSession } from "./core/resume.ts";
 import { formatReplayReport, replayTrace } from "./core/replay.ts";
 import { ContextManager, makeProviderSummarizer } from "./core/context-manager.ts";
@@ -19,6 +20,7 @@ import { StrReplaceEditorTool } from "./tools/str-replace-editor.ts";
 import { GlobTool } from "./tools/glob.ts";
 import { GrepTool } from "./tools/grep.ts";
 import { TodoWriteTool } from "./tools/todo.ts";
+import { SubagentTool } from "./tools/agent.ts";
 import { ToolRegistry } from "./tools/registry.ts";
 import { AutoGate, CliGate, type PermissionGate } from "./permissions/gate.ts";
 import { CliRenderer } from "./render/cli.ts";
@@ -27,22 +29,6 @@ import { parseArgs, UnknownArgError, USAGE, type CliArgs } from "./args.ts";
 import { loadDotEnv } from "./env.ts";
 
 const DEFAULT_MODEL = "glm-5.3";
-
-/** 会话启动事件（独立成函数供测试钉住契约：systemPrompt 必须全文入流——M2 replay 的必要条件，
- *  这里的字段缺失曾在自查中真实发生过，靠测试防回归） */
-export function startSession(
-  log: EventLog,
-  info: { sessionId: string; providerName: string; model: string; cwd: string; mode: "repl" | "print"; systemPrompt: string },
-): void {
-  log.append("session/start", {
-    sessionId: info.sessionId,
-    provider: info.providerName,
-    model: info.model,
-    cwd: info.cwd,
-    mode: info.mode,
-    systemPrompt: info.systemPrompt,
-  });
-}
 
 /** 恢复/分叉时切回原会话的工作目录（评审 F2）：系统提示词声明的是原 cwd，
  *  工具若留在当前目录执行，模型会在错误的仓库里操作文件。目录已不存在则明确报错退出。 */
@@ -205,15 +191,35 @@ async function main(): Promise<void> {
   const renderer = new CliRenderer(rl);
   log.subscribe((event) => renderer.handle(event));
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
-  // 工具经 registry 装配（M3：三次法则第二次抽接口）；loop 只认注入的 Tool[]
+  const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
+  // 工具经 registry 装配（M3：三次法则第二次抽接口）；loop 只认注入的 Tool[]。
+  // 子 agent 工具集是主集的探索子集——不含 agent 自身（禁止递归派生）与
+  // todo_write（计划状态属于主上下文）；bash 是子 agent 自己的持久 shell 实例。
+  const subagentTools = new ToolRegistry()
+    .register(new GlobTool({ cwd }))
+    .register(new GrepTool({ cwd }))
+    .register(new StrReplaceEditorTool({ cwd }))
+    .register(new PersistentBashTool({ cwd }))
+    .tools();
   const tools = new ToolRegistry()
     .register(new PersistentBashTool({ cwd }))
     .register(new StrReplaceEditorTool({ cwd }))
     .register(new GlobTool({ cwd }))
     .register(new GrepTool({ cwd }))
     .register(new TodoWriteTool())
+    .register(
+      new SubagentTool({
+        cwd,
+        sessionId,
+        mainLog: log,
+        provider,
+        gate,
+        tools: subagentTools,
+        compactAtTokens,
+        keepChars: compactKeepChars,
+      }),
+    )
     .tools();
-  const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
   const contextManager = new ContextManager(log, {
     compactAtTokens,
     keepChars: compactKeepChars,

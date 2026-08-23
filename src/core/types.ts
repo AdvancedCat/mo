@@ -114,6 +114,11 @@ export interface EventEnvelope<T = unknown> {
  * 上下文管理：
  * - compaction/start | compaction/end   压缩边界；end 携带 summary 与 cutSeq，
  *                                       投影在 cutSeq 处替换（dsh surfaceOp: replace 语义）
+ *
+ * 子 agent 调度（M3）：
+ * - subagent/started   子 agent 会话启动（任务 prompt、子 trace 路径、模型、工具集）
+ * - subagent/end       子 agent 会话结束（turn 原因、模型调用数、token 用量）
+ *   两者只入主流供观测与审计，derive 不投影——模型经 agent 工具的 tool/result 读摘要
  */
 
 export type TurnEndReason = "completed" | "max-iterations" | "aborted" | "error";
@@ -123,12 +128,33 @@ export interface SessionStartData {
   provider: string;
   model: string;
   cwd: string;
-  mode: "repl" | "print";
+  /** repl=交互；print=一次性（eval）；subagent=agent 工具派生的子会话（M3 加法演进，
+   *  旧流不含该值，读取端无分支消费——扩展枚举不改既有形状，不 bump v） */
+  mode: "repl" | "print" | "subagent";
   /**
    * 本次会话使用的系统提示词原文（ADR-0003：系统提示词属于必须入流的信息）。
    * 内含日期与 git 快照等会话期信息，事后无法从代码重建——replay/resume 的硬前提。
    */
   systemPrompt: string;
+}
+
+/** 子 agent 调度起点（M3）：主流里 agent 工具执行期间入流；完整事件流在子 trace 文件 */
+export interface SubagentStartedData {
+  /** 派发给子 agent 的任务原文（与 agent 工具 tool/started.input 同步出现） */
+  prompt: string;
+  /** 子会话的独立 trace 文件路径（完整事件流，可单独 --replay） */
+  subTracePath: string;
+  model: string;
+  /** 子 agent 可用的工具名（不含 agent 自身——递归派生被装配层禁止） */
+  tools: string[];
+}
+
+/** 子 agent 调度终点：reason 与 runTurn 一致；用量从子流 assistant/message.usage 累加 */
+export interface SubagentEndData {
+  reason: TurnEndReason;
+  modelCalls: number;
+  inputTokens: number;
+  outputTokens: number;
 }
 
 export interface UserMessageData {

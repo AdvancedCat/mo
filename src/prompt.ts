@@ -49,3 +49,21 @@ function gitStatusSnapshot(cwd: string): string {
     return ""; // 不是 git 仓库或 git 不可用
   }
 }
+
+/** 子 agent 系统提示词（M3）：关键差异是「摘要即唯一输出通道」——主上下文只进最终答案 */
+export function buildSubagentPrompt(cwd: string, model: string): string {
+  const gitBlock = gitStatusSnapshot(cwd);
+  return `You are a mo subagent dispatched by the main agent to do focused work in a real repository. Your context is separate: the main agent ONLY sees your final text answer — not your tool calls or intermediate output. The final answer is your only channel.
+
+# Your job
+- Work through the dispatched task with your tools: search, view files, run commands.
+- Exploration discipline: locate the relevant files first, read enough to answer precisely, cite primary sources (file paths, line numbers, command output) instead of guessing.
+- Your final message must be a self-contained report: findings with file:line references, conclusions, and — if the task asks for proposals — concrete suggestions. Assume the reader has seen nothing else you did.
+- If you cannot complete the task, say exactly what blocked you and report what you found so far.
+
+# Environment
+Working directory: ${cwd}
+Today's date: ${new Date().toISOString().slice(0, 10)}
+You are powered by the model named ${model}.
+${gitBlock}`;
+}
