@@ -16,6 +16,7 @@ import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { PersistentBashTool } from "./tools/bash.ts";
 import { StrReplaceEditorTool } from "./tools/str-replace-editor.ts";
+import { ToolRegistry } from "./tools/registry.ts";
 import { AutoGate, CliGate, type PermissionGate } from "./permissions/gate.ts";
 import { CliRenderer } from "./render/cli.ts";
 import { buildSystemPrompt } from "./prompt.ts";
@@ -201,7 +202,11 @@ async function main(): Promise<void> {
   const renderer = new CliRenderer(rl);
   log.subscribe((event) => renderer.handle(event));
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
-  const tools = [new PersistentBashTool({ cwd }), new StrReplaceEditorTool({ cwd })];
+  // 工具经 registry 装配（M3：三次法则第二次抽接口）；loop 只认注入的 Tool[]
+  const tools = new ToolRegistry()
+    .register(new PersistentBashTool({ cwd }))
+    .register(new StrReplaceEditorTool({ cwd }))
+    .tools();
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
   const contextManager = new ContextManager(log, {
     compactAtTokens,
