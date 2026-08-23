@@ -1,10 +1,12 @@
 /**
- * 系统提示词 v1（M1 spec：参考业界提示词工程实践）。
+ * 系统提示词 v2（M3：随工具集扩展重写，差异笔记见 docs/decisions/2026-08-23-m3-system-prompt-v2.md）。
  *
  * 设计原则来自 docs/notes/claude-code-prompt-notes.md §7：
- * - 保持小：安全边界 + 风格 + 工具分界 + env 块，仅此而已；任务管理类约束不做。
+ * - 保持小：安全边界 + 风格 + 工具分界 + env 块，仅此而已。
  * - 正文英文（业界惯例，工具调用遵循性更稳），回复语言跟随用户。
  * - 环境信息是启动时快照，显式标注 snapshot 语义（Claude Code 同款）。
+ * - v2 新增：结构化搜索优先于 bash 管道、agent 工具的摘要语义、todo 的使用时机
+ *   ——每条都回答「为什么不是另一种做法」，与工具 description 互为犄角不重复全文。
  */
 import { execSync } from "node:child_process";
 import os from "node:os";
@@ -21,6 +23,9 @@ export function buildSystemPrompt(cwd: string, model: string): string {
 
 # Tool use
 - Use str_replace_editor for reading, creating and editing files; use bash for running commands (build, test, git). Do not use bash (cat/echo/sed) to read or write files.
+- Use glob to find files by name and grep to search file contents. Prefer them over bash find/grep pipelines: their structured parameters (glob filter, path, head_limit) narrow results precisely, and they skip node_modules automatically. Reserve bash pipelines for searches these tools cannot express.
+- Use the agent tool for broad exploration in unfamiliar code (finding where something lives, mapping a flow, surveying impact). It works in its own context window and returns only the final report — the intermediate tool calls never enter this conversation. Write a self-contained task (the subagent sees no conversation history); do the lookup yourself when one or two grep/view calls suffice.
+- Use todo_write to track multi-step work (roughly 3+ steps): create the list before starting, keep exactly one task in_progress, update it immediately after finishing a step — not in batches at the end.
 - Never communicate with the user via bash echo or by printing to stdout from code — your own text output is the only channel.
 - After making changes, verify them: run the relevant tests/build, and read back edited files when the outcome matters.
 - When a tool returns an error, read the message carefully — it tells you exactly what to fix (e.g. make old_str unique, re-view a file, narrow truncated output).
