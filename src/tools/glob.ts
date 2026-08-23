@@ -8,14 +8,11 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { truncateMiddle } from "./truncate.ts";
+import { walkFiles } from "./walk.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
 
 /** 结果条数上限：到达即停止收集并在尾部提示收窄（对齐 grep 的同款防线） */
 const MAX_RESULTS = 200;
-/** 遍历安全阀：防止畸形目录树把遍历拖死；触达即如实报告 */
-const MAX_VISITED = 50_000;
-/** 默认忽略的目录名（mo 自身的 traces、VCS、依赖树——前两者是噪音，后者是性能） */
-const IGNORED_DIRS = new Set(["node_modules", ".git", "traces"]);
 
 /** glob → RegExp：`**`加斜杠 形式的目录前缀匹配零或多层，`**`、`*` 不跨目录分隔符，`?` 单字符 */
 export function globToRegExp(pattern: string): RegExp {
@@ -102,33 +99,10 @@ Usage notes:
 
     const re = globToRegExp(pattern);
     const results: string[] = [];
-    let visited = 0;
-    let visitCapped = false;
-    const walk = (dir: string, rel: string): void => {
-      if (results.length >= MAX_RESULTS || visitCapped) return;
-      if (++visited > MAX_VISITED) {
-        visitCapped = true;
-        return;
-      }
-      let entries;
-      try {
-        entries = readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return; // 单目录不可读：跳过而不是整体失败
-      }
-      for (const entry of entries) {
-        if (results.length >= MAX_RESULTS) break;
-        // symlink 一律不跟进：防目录环，也避免结果超出调用者的仓库边界
-        if (entry.isSymbolicLink()) continue;
-        const relPath = rel.length === 0 ? entry.name : `${rel}/${entry.name}`;
-        if (entry.isDirectory()) {
-          if (!IGNORED_DIRS.has(entry.name)) walk(join(dir, entry.name), relPath);
-        } else if (entry.isFile() && re.test(relPath)) {
-          results.push(relPath);
-        }
-      }
-    };
-    walk(root, "");
+    const { capped: visitCapped } = walkFiles(root, (_abs, relPath) => {
+      if (re.test(relPath)) results.push(relPath);
+      return results.length < MAX_RESULTS; // 收够了就提前止损
+    });
     results.sort();
 
     if (results.length === 0) {

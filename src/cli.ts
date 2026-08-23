@@ -17,6 +17,7 @@ import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { PersistentBashTool } from "./tools/bash.ts";
 import { StrReplaceEditorTool } from "./tools/str-replace-editor.ts";
 import { GlobTool } from "./tools/glob.ts";
+import { GrepTool } from "./tools/grep.ts";
 import { ToolRegistry } from "./tools/registry.ts";
 import { AutoGate, CliGate, type PermissionGate } from "./permissions/gate.ts";
 import { CliRenderer } from "./render/cli.ts";
@@ -208,6 +209,7 @@ async function main(): Promise<void> {
     .register(new PersistentBashTool({ cwd }))
     .register(new StrReplaceEditorTool({ cwd }))
     .register(new GlobTool({ cwd }))
+    .register(new GrepTool({ cwd }))
     .tools();
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
   const contextManager = new ContextManager(log, {
