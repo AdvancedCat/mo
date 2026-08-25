@@ -36,6 +36,7 @@ function makeCtx(dir: string): ToolContext {
     subagentTools: [],
     compactAtTokens: 1000,
     keepChars: 1000,
+    loop: { maxIterations: 40, maxTokens: 8192 },
   };
 }
 

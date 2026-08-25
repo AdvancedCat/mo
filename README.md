@@ -23,7 +23,7 @@
 
 M1–M3 已完成（minimal agent → 可观测与可恢复 → 能力扩展，mini-eval 6/6，详见 [docs/eval/runs/](docs/eval/runs/) 与 [roadmap](docs/plan/roadmap.md)）。
 
-**M4 — 插件化（进行中）**：`--preset minimal|standard` 纯配置切运行形态（核心 loop 零改动），`--plugin <path>` 装配期加载第三方工具，`--config <json>` 声明式自定义组合。minimal 形态重跑 M1 任务集 **5/5**（与 M1 基线一致）。接口文档见 [docs/plugins.md](docs/plugins.md)。用法：`npm run mo -- --preset minimal`（REPL）/ `npm run mo -- -p "<任务>" --yes`。
+**M4 — 插件化（已完成，2026-08-25）**：`--preset minimal|standard` 纯配置切运行形态（核心 loop 零改动），`--plugin <path>` 装配期加载第三方工具，`--config <json>` 声明式自定义组合。minimal 形态重跑 M1 任务集 **5/5**（与 M1 基线一致）、standard **6/6**。接口文档见 [docs/plugins.md](docs/plugins.md)。用法：`npm run mo -- --preset minimal`（REPL）/ `npm run mo -- -p "<任务>" --yes`。
 
 ## 管理方式
 

@@ -1,6 +1,6 @@
 # M4 — 插件化
 
-- 状态：✅ 已完成（2026-08-25，分支 `feat/m4-pluginization`；未走独立评审轮，由所有者决定合流）
+- 状态：✅ 已完成（2026-08-25，分支 `feat/m4-pluginization`，含评审轮修复——采纳记录见 [decisions/2026-08-25-m4-review-adoption.md](../../decisions/2026-08-25-m4-review-adoption.md)；待所有者合流）
 - 预估周期：~2 周
 - 前置依赖：M3 完成
 

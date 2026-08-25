@@ -260,6 +260,7 @@ async function main(): Promise<void> {
     subagentTools: [],
     compactAtTokens,
     keepChars: compactKeepChars,
+    loop: resolved.config.loop,
   });
   const contextManager = new ContextManager(log, {
     compactAtTokens,

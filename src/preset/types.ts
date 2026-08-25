@@ -30,6 +30,9 @@ export interface ToolContext {
   subagentTools: Tool[];
   compactAtTokens: number;
   keepChars: number;
+  /** 本形态的 loop 策略（评审轮补：agent 工厂将其 maxIterations 传导给子 agent 回合——
+   *  与压缩参数同边界；maxTokens 子回合仍用默认，传导需动 agent.ts，留待真实痛点） */
+  loop: LoopPolicy;
 }
 
 export type ToolFactory = (ctx: ToolContext) => Tool;

@@ -111,6 +111,7 @@ const EMPTY_PROBE_CONTEXT = {
   subagentTools: [],
   compactAtTokens: 0,
   keepChars: 0,
+  loop: { maxIterations: 40, maxTokens: 8192 },
 };
 
 async function loadUserPresetFile(path: string): Promise<UserPresetFile> {

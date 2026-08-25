@@ -31,7 +31,8 @@ export const BUILTIN_TOOLS: Record<string, ToolFactory> = {
   grep: (ctx: ToolContext) => new GrepTool({ cwd: ctx.cwd }),
   todo_write: () => new TodoWriteTool(),
   // 子 agent 的会话绑定环境全部来自 ToolContext（与主会话同 provider/gate，
-  // 压缩参数同源）；子工具集在装配顺序上先于主集实例化（见 assemble.ts）
+  // 压缩参数与 loop.maxIterations 同源传导——评审轮补齐后者，与压缩参数同边界）；
+  // 子工具集在装配顺序上先于主集实例化（见 assemble.ts）
   agent: (ctx: ToolContext) =>
     new SubagentTool({
       cwd: ctx.cwd,
@@ -42,5 +43,6 @@ export const BUILTIN_TOOLS: Record<string, ToolFactory> = {
       tools: ctx.subagentTools,
       compactAtTokens: ctx.compactAtTokens,
       keepChars: ctx.keepChars,
+      maxIterations: ctx.loop.maxIterations,
     }),
 };

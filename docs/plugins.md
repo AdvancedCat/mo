@@ -39,10 +39,10 @@ JSON 文件，除 `name` 外全部可选，未给出的字段继承 `extends` �
 | `tools` | 主工具集**全量**名单（模型可见名）；引用未知名装配期报错 |
 | `subagentTools` | 子 agent 工具集名单；**不得含 `agent`**（递归防护，装配期报错） |
 | `plugins` | 插件模块路径，**相对本配置文件**解析 |
-| `loop` | LoopPolicy：`maxIterations` / `maxTokens`（正整数） |
+| `loop` | LoopPolicy：`maxIterations` / `maxTokens`（正整数）。**整体替换**基形态的 loop 对象（不是逐字段合并，只改一项也要两项都写）。`maxIterations` 传导给子 agent 回合（与压缩参数同边界）；`maxTokens` 子回合用默认 8192，传导留待真实痛点 |
 | `prompt` | 系统提示词变体：`v1`（minimal 风格）或 `v2`（standard 风格）。提示词必须与工具集一致——指引不存在的工具会诱导无效调用 |
 
-**加载即激活**：插件提供的工具会自动追加进主集名单（`subagentTools` 不动——插件默认只进主上下文）。需要精确控制时显式声明 `tools`，插件的工具名即可被引用。
+**加载即激活**：插件提供的工具**总是**追加进主集名单——`tools` 显式声明覆盖的是基名单（extends 继承的那份），**不能**用来排除已加载插件的工具（要控制激活面就不要加载该插件）。`subagentTools` 不动——插件默认只进主上下文；如需子 agent 也可用，把插件的工具名写进 `subagentTools`（仍受「不得含 agent」约束）。
 
 内置工具名单（preset 的合法词表）：`bash`、`str_replace_editor`、`glob`、`grep`、`todo_write`、`agent`。
 
@@ -70,6 +70,7 @@ export default {
 ```
 
 - **零依赖**：插件不需要 import mo 的任何类型——装配层做运行时结构校验（形状不对当场报错，不留到 loop 内炸）。仓库内插件可以用 `satisfies MoPlugin` 拿类型检查。
+- **工厂会被调用两次**（resolve 时的校验探针 + 装配时的真实实例化）：**构造期不得访问 `ctx` 的运行时对象**（探针 ctx 是空壳，访问即炸——这是有意的装配期防线）、**不得有副作用**（如打开文件/起进程，会被执行两次）。需要准备资源就在 `invoke` 内惰性做。
 - **工厂的 `ctx`（ToolContext）**：装配期依赖快照（cwd / sessionId / log / provider / gate / subagentTools / 压缩参数）。显式加载的插件在信任边界内——用户自己选的代码；沙箱化是 M5 的范围。
 - **invoke 的返回**：`{ content, isError? }`。对「模型用错了」返回 `isError` 输出回喂自纠错；抛异常由 loop 兜底成错误结果。输出超长自行截断并告知模型如何收窄（loop 另有 32k 兜底）。
 - **权限**：插件工具与内置工具过同一道 PermissionGate（ADR-0007）——插件不能绕过权限层。
