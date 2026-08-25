@@ -139,6 +139,21 @@ export interface SessionStartData {
   /** provider 端点（M2 round6 记录、M3 补上）：显式 --base-url 与原值不同时
    *  resume/fork 明确拒绝。旧流无此字段 = 未记录，不拒绝（加法演进，不 bump v） */
   baseUrl?: string;
+  /** 运行形态快照（M4）：工具名单是模型行为的绑定环境，resume/fork 按名单
+   *  校验沿用（要么沿用、要么显式拒绝——M2 恢复清单模式）。
+   *  prompt 变体不入快照：systemPrompt 全文已落盘，变体只影响新建会话的生成。
+   *  旧流无此字段 = 未记录，不拒绝；子会话不记录（子工具集在 subagent/started） */
+  preset?: SessionPresetSnapshot;
+}
+
+/** session/start.preset 的形状（M4）——preset/assemble.ts 负责从 PresetConfig 投影 */
+export interface SessionPresetSnapshot {
+  /** preset 名（内置 minimal/standard 或 --config 声明的自定义名） */
+  name: string;
+  /** 主工具集名单（模型可见名） */
+  tools: string[];
+  /** 子 agent 工具集名单 */
+  subagentTools: string[];
 }
 
 /** 子 agent 调度起点（M3）：主流里 agent 工具执行期间入流；完整事件流在子 trace 文件 */

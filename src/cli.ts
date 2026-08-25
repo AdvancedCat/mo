@@ -11,19 +11,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
 import { startSession } from "./core/session.ts";
 import { forkToFile, readSessionStart, resumeSession } from "./core/resume.ts";
+import type { SessionPresetSnapshot } from "./core/types.ts";
 import { formatReplayReport, replayTrace } from "./core/replay.ts";
 import { ContextManager, DEFAULT_COMPACT_AT_TOKENS, DEFAULT_KEEP_CHARS, makeProviderSummarizer } from "./core/context-manager.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
-import { PersistentBashTool } from "./tools/bash.ts";
-import { StrReplaceEditorTool } from "./tools/str-replace-editor.ts";
-import { GlobTool } from "./tools/glob.ts";
-import { GrepTool } from "./tools/grep.ts";
-import { TodoWriteTool } from "./tools/todo.ts";
-import { SubagentTool } from "./tools/agent.ts";
-import { ToolRegistry } from "./tools/registry.ts";
+import { assembleTools, isBuiltinPreset, presetSnapshot, resolvePreset, verifySessionPreset, PresetError } from "./preset/assemble.ts";
 import { AutoGate, CliGate, type PermissionGate } from "./permissions/gate.ts";
 import { CliRenderer } from "./render/cli.ts";
+import type { Renderer } from "./render/types.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { parseArgs, UnknownArgError, USAGE, type CliArgs } from "./args.ts";
 import { loadDotEnv } from "./env.ts";
@@ -102,6 +98,12 @@ async function main(): Promise<void> {
     process.stderr.write("缺少 API key：在仓库根创建 .env 写入 MO_API_KEY=...（或设置环境变量，或用 --api-key 传入）\n");
     process.exit(2);
   }
+  // preset 相关路径必须在任何 chdir 之前按**启动目录**解析（M2 fork --trace 的同款教训：
+  // resume/fork 会切到原会话目录，之后相对路径语义就变了）
+  const configFile = args.configFile !== undefined ? resolve(args.configFile) : undefined;
+  const pluginFiles = args.pluginFiles.map((p) => resolve(p));
+  /** 生效的内置 preset 名（--preset 显式传入；resume/fork 未显式时沿用原会话——见 applySessionPreset） */
+  let presetName = args.presetName;
   let baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
   // 数值配置尽早校验（第六轮评审 F1）：非法值在这里退出，而不是等到压缩静默失效时才发现
   let compactAtTokens: number;
@@ -131,8 +133,10 @@ async function main(): Promise<void> {
   // 注意 traceFile 必须在此之前完成绝对路径解析（resolve）——chdir 之后相对路径语义就变了。
   let traceFile: string;
   let log: EventLog;
-  let systemPrompt: string;
+  let systemPrompt: string | undefined;
   let resumeBanner = "";
+  /** 原会话的 preset 快照（resume/fork 有值；新会话 undefined） */
+  let sessionPreset: SessionPresetSnapshot | undefined;
 
   /** 恢复/分叉的模型沿用策略（第五轮评审 F3）：默认用原 trace 的 start.model；
    *  显式 --model 与原模型不同时明确拒绝——静默切换会让 systemPrompt 的模型声明
@@ -157,6 +161,24 @@ async function main(): Promise<void> {
     if (args.baseUrl === undefined && start.baseUrl !== undefined) baseUrl = start.baseUrl;
   };
 
+  /** 恢复/分叉的 preset 沿用策略（M4，与 model/baseUrl 同模式）：未显式传入时
+   *  沿用原会话的内置 preset 名；原会话是自定义 preset 时无法按名重建
+   *  （trace 存名单快照，不存路径与工厂），要求显式传回 --config。
+   *  工具名单一致性由装配后的 verifySessionPreset 统一校验（含显式传入的情况）。 */
+  const applySessionPreset = (start: { preset?: SessionPresetSnapshot }): void => {
+    sessionPreset = start.preset;
+    if (start.preset !== undefined && presetName === undefined && configFile === undefined) {
+      if (!isBuiltinPreset(start.preset.name)) {
+        process.stderr.write(
+          `原会话使用自定义 preset「${start.preset.name}」，无法按名重建（trace 只记名单快照）。\n` +
+          `（续写请显式传回 --config <同一份配置>；确需换形态请开新会话）\n`,
+        );
+        process.exit(2);
+      }
+      presetName = start.preset.name;
+    }
+  };
+
   if (args.resumeFile) {
     // 先只读校验原 cwd 并切换（第三轮评审 F3）：失败必须发生在任何 trace 写入之前，
     // 否则 trace 里会留下「成功恢复」的假象事件
@@ -166,6 +188,7 @@ async function main(): Promise<void> {
     cwd = start.cwd;
     applySessionModel(start);
     applySessionBaseUrl(start);
+    applySessionPreset(start);
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "resume" });
     systemPrompt = outcome.systemPrompt;
@@ -184,6 +207,7 @@ async function main(): Promise<void> {
     cwd = start.cwd;
     applySessionModel(start);
     applySessionBaseUrl(start);
+    applySessionPreset(start);
     traceFile = explicitTarget ?? join(cwd, "traces", `${sessionId}.jsonl`);
     const copied = forkToFile(source, traceFile, args.forkAt);
     log = new EventLog(traceFile, { load: true });
@@ -195,45 +219,48 @@ async function main(): Promise<void> {
       ? resolve(args.traceFile)
       : join(cwd, "traces", `${sessionId}.jsonl`);
     log = new EventLog(traceFile);
-    systemPrompt = buildSystemPrompt(cwd, model);
   }
   const mode = args.prompt !== undefined ? "print" : "repl";
 
   // 全进程唯一的 readline 接口：REPL 提问与权限确认共用（一个 stdin 只能挂一个
   // readline，否则两个接口都回显，按键出现两遍——见 render/cli.ts 文件头注释）
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const renderer = new CliRenderer(rl);
+  // 装配层只认 Renderer 接口（M4 可替换件之一；换 TUI/Web 新增实现即可）
+  const renderer: Renderer = new CliRenderer(rl);
   log.subscribe((event) => renderer.handle(event));
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
-  // 工具经 registry 装配（M3：三次法则第二次抽接口）；loop 只认注入的 Tool[]。
-  // 子 agent 工具集是主集的探索子集——不含 agent 自身（禁止递归派生）与
-  // todo_write（计划状态属于主上下文）；bash 是子 agent 自己的持久 shell 实例。
-  const subagentTools = new ToolRegistry()
-    .register(new GlobTool({ cwd }))
-    .register(new GrepTool({ cwd }))
-    .register(new StrReplaceEditorTool({ cwd }))
-    .register(new PersistentBashTool({ cwd }))
-    .tools();
-  const tools = new ToolRegistry()
-    .register(new PersistentBashTool({ cwd }))
-    .register(new StrReplaceEditorTool({ cwd }))
-    .register(new GlobTool({ cwd }))
-    .register(new GrepTool({ cwd }))
-    .register(new TodoWriteTool())
-    .register(
-      new SubagentTool({
-        cwd,
-        sessionId,
-        mainLog: log,
-        provider,
-        gate,
-        tools: subagentTools,
-        compactAtTokens,
-        keepChars: compactKeepChars,
-      }),
-    )
-    .tools();
+
+  // 运行形态装配（M4）：preset 声明（纯数据）→ 插件装配期加载 → 工具实例化。
+  // loop 只认注入的 Tool[] 与 LoopDeps 既有字段（maxIterations/maxTokens 由
+  // LoopPolicy 展开）——preset 的存在对内核不可见，「不改核心代码切形态」在此落点。
+  // resume/fork 在此校验原会话快照：name 或工具名单不一致即拒绝（恢复清单模式）。
+  let resolved;
+  try {
+    resolved = await resolvePreset({ presetName, configFile, pluginFiles });
+    verifySessionPreset(sessionPreset, resolved.config);
+  } catch (err) {
+    if (err instanceof PresetError) {
+      process.stderr.write(`${err.message}\n`);
+      process.exit(2);
+    }
+    throw err;
+  }
+  // 新会话的系统提示词按 preset 变体生成（v1=minimal / v2=standard）；
+  // resume/fork 沿用流中 session/start 落盘的原文（日志=事实）
+  if (systemPrompt === undefined) systemPrompt = buildSystemPrompt(cwd, model, resolved.config.prompt);
+  // 工具集全权由 preset 决定（catalog + 插件 → 工厂实例化；子集先于主集，
+  // agent 工厂经 ctx.subagentTools 消费——见 preset/assemble.ts）
+  const { tools } = assembleTools(resolved, {
+    cwd,
+    sessionId,
+    log,
+    provider,
+    gate,
+    subagentTools: [],
+    compactAtTokens,
+    keepChars: compactKeepChars,
+  });
   const contextManager = new ContextManager(log, {
     compactAtTokens,
     keepChars: compactKeepChars,
@@ -241,7 +268,7 @@ async function main(): Promise<void> {
   });
 
   if (!args.resumeFile && !args.forkFile) {
-    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt, baseUrl });
+    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt, baseUrl, preset: presetSnapshot(resolved.config) });
   }
 
   let turnController: AbortController | null = null;
@@ -261,7 +288,17 @@ async function main(): Promise<void> {
     turnController = new AbortController();
     try {
       const reason = await runTurn(
-        { log, contextManager, provider, tools, gate, systemPrompt },
+        {
+          log,
+          contextManager,
+          provider,
+          tools,
+          gate,
+          systemPrompt,
+          // LoopPolicy（M4）展开进 LoopDeps 既有字段——loop 对 preset 零感知
+          maxIterations: resolved.config.loop.maxIterations,
+          maxTokens: resolved.config.loop.maxTokens,
+        },
         turnController.signal,
       );
       return reason;
@@ -278,7 +315,7 @@ async function main(): Promise<void> {
   }
 
   // REPL：异步提问循环（与权限确认共用同一个 rl，串行无争用）
-  process.stdout.write(`mo 已启动 · ${model} · trace: ${traceFile}\n（/exit 或 Ctrl-D 退出 · Ctrl-C 中止当前回合）\n`);
+  process.stdout.write(`mo 已启动 · ${model} · preset: ${resolved.config.name} · trace: ${traceFile}\n（/exit 或 Ctrl-D 退出 · Ctrl-C 中止当前回合）\n`);
   if (resumeBanner) process.stdout.write(`${resumeBanner}\n`);
   for (;;) {
     let text: string;
