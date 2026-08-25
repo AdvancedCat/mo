@@ -3,11 +3,11 @@ import { parseArgs, UnknownArgError } from "../src/args.ts";
 
 describe("parseArgs", () => {
   it("-p 带值：设置 prompt", () => {
-    expect(parseArgs(["-p", "你好"])).toEqual({ yes: false, prompt: "你好" });
+    expect(parseArgs(["-p", "你好"])).toEqual({ yes: false, pluginFiles: [], prompt: "你好" });
   });
 
   it("--print 等价于 -p", () => {
-    expect(parseArgs(["--print", "任务"])).toEqual({ yes: false, prompt: "任务" });
+    expect(parseArgs(["--print", "任务"])).toEqual({ yes: false, pluginFiles: [], prompt: "任务" });
   });
 
   it("带值 flag 缺值时明确报错，不静默当新会话启动（第五轮评审 F4）", () => {
@@ -57,6 +57,7 @@ describe("parseArgs", () => {
       prompt: "任务",
       yes: true,
       model: "m1",
+      pluginFiles: [],
       traceFile: "t.jsonl",
     });
   });
@@ -77,6 +78,23 @@ describe("parseArgs", () => {
       expect(err).toBeInstanceOf(UnknownArgError);
       expect((err as UnknownArgError).arg).toBe("--nope");
       expect((err as UnknownArgError).message).toContain("未知参数");
+    }
+  });
+
+  it("--preset / --config / --plugin 解析（M4）", () => {
+    expect(parseArgs(["--preset", "minimal"]).presetName).toBe("minimal");
+    expect(parseArgs(["--config", "my.json"]).configFile).toBe("my.json");
+    const multi = parseArgs(["--plugin", "a.ts", "--plugin", "b.mjs"]);
+    expect(multi.pluginFiles).toEqual(["a.ts", "b.mjs"]);
+  });
+
+  it("--preset 与 --config 互斥（M4）", () => {
+    expect(() => parseArgs(["--preset", "minimal", "--config", "my.json"])).toThrow(/互斥/);
+  });
+
+  it("--replay 不与形态参数组合（M4）", () => {
+    for (const argv of [["--replay", "a.jsonl", "--preset", "minimal"], ["--replay", "a.jsonl", "--config", "my.json"], ["--replay", "a.jsonl", "--plugin", "a.ts"]]) {
+      expect(() => parseArgs(argv)).toThrow(/--replay/);
     }
   });
 });

@@ -16,6 +16,12 @@ export interface CliArgs {
   forkAt?: number | undefined;
   /** 确定性验证器（M2）：本地重放校验，不调 API 不执行工具 */
   replayFile?: string | undefined;
+  /** 内置运行形态（M4）：minimal | standard；与 --config 互斥 */
+  presetName?: string | undefined;
+  /** 自定义 preset 配置文件（M4，JSON；相对路径按启动目录解析） */
+  configFile?: string | undefined;
+  /** 插件模块路径（M4，可多次；加载即激活） */
+  pluginFiles: string[];
 }
 
 const DEFAULT_MODEL = "glm-5.3";
@@ -34,6 +40,9 @@ export const USAGE = `mo — minimal coding agent（学习项目）
   --base-url <url>   API 端点（默认取 MO_BASE_URL，再默认 GLM Anthropic 兼容端点）
   --api-key <key>    API key（默认取 MO_API_KEY / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY，可写入仓库根 .env）
   --trace <file>     trace 文件路径（默认 <cwd>/traces/<sessionId>.jsonl；fork 缺省时即新流位置）
+  --preset <name>    运行形态：minimal（bash+editor）| standard（全量，默认）
+  --config <file>    自定义 preset（JSON；可 extends 继承内置，见 docs/plugins.md）
+  --plugin <path>    加载插件模块（可多次；加载即激活，见 docs/plugins.md）
 环境变量：MO_API_KEY / MO_BASE_URL / MO_MODEL（可持久化在仓库根的 .env 里，已有环境变量优先）
 `;
 
@@ -60,7 +69,7 @@ const needValue = (flag: string, rest: string[]): string => {
 };
 
 export function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = { yes: false };
+  const args: CliArgs = { yes: false, pluginFiles: [] };
   const rest = [...argv];
   while (rest.length > 0) {
     const arg = rest.shift()!;
@@ -97,6 +106,15 @@ export function parseArgs(argv: string[]): CliArgs {
       case "--replay":
         args.replayFile = needValue(arg, rest);
         break;
+      case "--preset":
+        args.presetName = needValue(arg, rest);
+        break;
+      case "--config":
+        args.configFile = needValue(arg, rest);
+        break;
+      case "--plugin":
+        args.pluginFiles.push(needValue(arg, rest));
+        break;
       case "--help":
       case "-h":
         process.stdout.write(USAGE);
@@ -116,6 +134,12 @@ export function parseArgs(argv: string[]): CliArgs {
   }
   if (args.replayFile && (args.resumeFile || args.forkFile || args.prompt !== undefined)) {
     throw new UnknownArgError("--replay 是独立验证模式，不与 --resume/--fork/-p 组合");
+  }
+  if (args.presetName !== undefined && args.configFile !== undefined) {
+    throw new UnknownArgError("--preset 与 --config 互斥：内置形态用 --preset，自定义组合用 --config");
+  }
+  if (args.replayFile && (args.presetName !== undefined || args.configFile !== undefined || args.pluginFiles.length > 0)) {
+    throw new UnknownArgError("--replay 是本地验证，不装配运行形态，不与 --preset/--config/--plugin 组合");
   }
   if (args.forkAt !== undefined && !args.forkFile) {
     throw new UnknownArgError("--at 只能与 --fork 搭配使用");

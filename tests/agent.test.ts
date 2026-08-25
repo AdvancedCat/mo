@@ -176,6 +176,31 @@ describe("SubagentTool", () => {
     }
   });
 
+  it("maxIterations 传导：子回合按传入上限提前收场（catalog 从 preset.loop 注入，评审轮补钉）", async () => {
+    const { cwd, mainLog } = setup();
+    try {
+      // 脚本永远给 tool_use：若上限不生效将耗尽脚本（no script left）；
+      // 上限生效则第 1 次迭代后就以 max-iterations 结束
+      const provider = new ScriptedProvider([
+        chunksForToolUse("c1", "grep", { pattern: "x" }),
+        chunksForToolUse("c2", "grep", { pattern: "y" }),
+        chunksForToolUse("c3", "grep", { pattern: "z" }),
+      ]);
+      const tool = new SubagentTool({
+        cwd, sessionId: "main", mainLog, provider, gate: new AutoGate(), tools: [new GrepTool({ cwd })],
+        compactAtTokens: Number.MAX_SAFE_INTEGER, maxIterations: 1,
+      });
+      const out = await tool.invoke({ task: "t" });
+      expect(provider.calls).toHaveLength(1); // 上限 1：模型只被调用一次
+      const ended = mainLog.persisted().find((e) => e.type === "subagent/end");
+      expect(dataOf(ended!).reason).toBe("max-iterations");
+      // max-iterations 收场无文本答案 → isError 如实回喂主上下文
+      expect(out.isError).toBe(true);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("空 task 报错且不动事件流", async () => {
     const { cwd, mainLog } = setup();
     try {

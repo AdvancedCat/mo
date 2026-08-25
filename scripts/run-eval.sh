@@ -2,12 +2,13 @@
 # mini-eval runner：跑 docs/eval/tasks/ 下的任务集，产出通过率与 trace 索引。
 #
 # 用法：
-#   MO_API_KEY=... bash scripts/run-eval.sh            # 跑全部任务
-#   MO_API_KEY=... bash scripts/run-eval.sh T001-*/  T003-*/  # 跑指定任务
+#   MO_API_KEY=... bash scripts/run-eval.sh            # 跑全部任务（standard，默认）
+#   MO_API_KEY=... MO_PRESET=minimal bash scripts/run-eval.sh T001-*/  T005-*/  # 指定 preset 跑指定任务
 #
 # 每个任务的流程：复制 fixture 到临时工作目录 → 在其中以 --yes 模式跑 mo
 # （task.md 原文作为指令，wall-clock 超时 10 分钟）→ 在工作目录跑 verify.sh。
 # trace 落在 <repo>/traces/eval-<日期>-<任务id>.jsonl（gitignored，索引进 docs/eval/runs/）。
+# MO_PRESET 透传为 --preset（M4：形态是评估的自变量之一，须显式记录在 runs 笔记里）。
 set -u
 
 MO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -44,7 +45,7 @@ for task_dir in "${TASK_DIRS[@]}"; do
   start=$(date +%s)
   (
     cd "$work" &&
-    exec npx tsx "$MO_ROOT/src/cli.ts" --yes \
+    exec npx tsx "$MO_ROOT/src/cli.ts" --yes ${MO_PRESET:+--preset "$MO_PRESET"} \
       --trace "$trace" \
       -p "$(cat "$task_dir/task.md")"
   ) >"$work/mo-run.log" 2>&1 &

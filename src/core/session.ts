@@ -6,6 +6,7 @@
  * 曾在自查中真实发生过，靠 tests/cli.test.ts 钉契约防回归。
  */
 import type { EventLog } from "./event-log.ts";
+import type { SessionPresetSnapshot } from "./types.ts";
 
 export interface SessionStartInfo {
   sessionId: string;
@@ -16,6 +17,8 @@ export interface SessionStartInfo {
   systemPrompt: string;
   /** provider 端点（可选：子会话不单独记录——与主会话共用同一 provider 实例） */
   baseUrl?: string;
+  /** 运行形态快照（可选：子会话不记录——子工具集已在 subagent/started 事件中） */
+  preset?: SessionPresetSnapshot;
 }
 
 export function startSession(log: EventLog, info: SessionStartInfo): void {
@@ -27,5 +30,6 @@ export function startSession(log: EventLog, info: SessionStartInfo): void {
     mode: info.mode,
     systemPrompt: info.systemPrompt,
     ...(info.baseUrl !== undefined ? { baseUrl: info.baseUrl } : {}),
+    ...(info.preset !== undefined ? { preset: info.preset } : {}),
   });
 }
