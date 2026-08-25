@@ -97,6 +97,18 @@ export class CliRenderer {
         process.stdout.write(`${DIM}⇩ 上下文压缩：${d.droppedMessages} 条消息 → 摘要（保留最近 ${d.keptMessages} 条）${RESET}\n`);
         break;
       }
+      case "subagent/started": {
+        const d = event.data as { subTracePath: string; tools: string[] };
+        this.finishChunkLine();
+        process.stdout.write(`${DIM}◇ 子 agent 启动（工具：${d.tools.join("/")} · trace: ${d.subTracePath}）${RESET}\n`);
+        break;
+      }
+      case "subagent/end": {
+        const d = event.data as { reason: string; modelCalls: number; inputTokens: number; outputTokens: number };
+        this.finishChunkLine();
+        process.stdout.write(`${DIM}◇ 子 agent 结束（${d.reason} · ${d.modelCalls} 次调用 · ${d.inputTokens + d.outputTokens} tokens）${RESET}\n`);
+        break;
+      }
       case "turn/end": {
         const d = event.data as { reason: string };
         if (d.reason !== "completed") {

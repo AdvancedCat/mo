@@ -9,13 +9,19 @@ import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
+import { startSession } from "./core/session.ts";
 import { forkToFile, readSessionStart, resumeSession } from "./core/resume.ts";
 import { formatReplayReport, replayTrace } from "./core/replay.ts";
-import { ContextManager, makeProviderSummarizer } from "./core/context-manager.ts";
+import { ContextManager, DEFAULT_COMPACT_AT_TOKENS, DEFAULT_KEEP_CHARS, makeProviderSummarizer } from "./core/context-manager.ts";
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { PersistentBashTool } from "./tools/bash.ts";
 import { StrReplaceEditorTool } from "./tools/str-replace-editor.ts";
+import { GlobTool } from "./tools/glob.ts";
+import { GrepTool } from "./tools/grep.ts";
+import { TodoWriteTool } from "./tools/todo.ts";
+import { SubagentTool } from "./tools/agent.ts";
+import { ToolRegistry } from "./tools/registry.ts";
 import { AutoGate, CliGate, type PermissionGate } from "./permissions/gate.ts";
 import { CliRenderer } from "./render/cli.ts";
 import { buildSystemPrompt } from "./prompt.ts";
@@ -23,22 +29,6 @@ import { parseArgs, UnknownArgError, USAGE, type CliArgs } from "./args.ts";
 import { loadDotEnv } from "./env.ts";
 
 const DEFAULT_MODEL = "glm-5.3";
-
-/** 会话启动事件（独立成函数供测试钉住契约：systemPrompt 必须全文入流——M2 replay 的必要条件，
- *  这里的字段缺失曾在自查中真实发生过，靠测试防回归） */
-export function startSession(
-  log: EventLog,
-  info: { sessionId: string; providerName: string; model: string; cwd: string; mode: "repl" | "print"; systemPrompt: string },
-): void {
-  log.append("session/start", {
-    sessionId: info.sessionId,
-    provider: info.providerName,
-    model: info.model,
-    cwd: info.cwd,
-    mode: info.mode,
-    systemPrompt: info.systemPrompt,
-  });
-}
 
 /** 恢复/分叉时切回原会话的工作目录（评审 F2）：系统提示词声明的是原 cwd，
  *  工具若留在当前目录执行，模型会在错误的仓库里操作文件。目录已不存在则明确报错退出。 */
@@ -112,13 +102,13 @@ async function main(): Promise<void> {
     process.stderr.write("缺少 API key：在仓库根创建 .env 写入 MO_API_KEY=...（或设置环境变量，或用 --api-key 传入）\n");
     process.exit(2);
   }
-  const baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
+  let baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
   // 数值配置尽早校验（第六轮评审 F1）：非法值在这里退出，而不是等到压缩静默失效时才发现
   let compactAtTokens: number;
   let compactKeepChars: number;
   try {
-    compactAtTokens = envPositiveInt("MO_COMPACT_AT", 50_000);
-    compactKeepChars = envPositiveInt("MO_COMPACT_KEEP_CHARS", 60_000);
+    compactAtTokens = envPositiveInt("MO_COMPACT_AT", DEFAULT_COMPACT_AT_TOKENS);
+    compactKeepChars = envPositiveInt("MO_COMPACT_KEEP_CHARS", DEFAULT_KEEP_CHARS);
   } catch (err) {
     if (err instanceof InvalidEnvValueError) {
       process.stderr.write(`${err.message}\n`);
@@ -155,6 +145,18 @@ async function main(): Promise<void> {
     if (start.model !== undefined) model = start.model;
   };
 
+  /** 恢复/分叉的端点沿用策略（M2 round6 记录、M3 落地；与 applySessionModel 同模式）：
+   *  显式 --base-url 与原 trace 的 session/start.baseUrl 不同时明确拒绝——静默换端点
+   *  会让后续调用打到另一个服务而无审计痕迹；未显式传入时沿用原端点（防 env 漂移）。
+   *  旧流无此字段 = 未记录，不拒绝也不沿用 */
+  const applySessionBaseUrl = (start: { baseUrl?: string }): void => {
+    if (args.baseUrl !== undefined && start.baseUrl !== undefined && args.baseUrl !== start.baseUrl) {
+      process.stderr.write(`恢复/分叉不支持切换端点：原会话是 ${start.baseUrl}，传入 --base-url ${args.baseUrl}。\n（日志=事实；确需换端点请开新会话）\n`);
+      process.exit(2);
+    }
+    if (args.baseUrl === undefined && start.baseUrl !== undefined) baseUrl = start.baseUrl;
+  };
+
   if (args.resumeFile) {
     // 先只读校验原 cwd 并切换（第三轮评审 F3）：失败必须发生在任何 trace 写入之前，
     // 否则 trace 里会留下「成功恢复」的假象事件
@@ -163,6 +165,7 @@ async function main(): Promise<void> {
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
     applySessionModel(start);
+    applySessionBaseUrl(start);
     log = new EventLog(traceFile, { load: true });
     const outcome = resumeSession(log, { reason: "resume" });
     systemPrompt = outcome.systemPrompt;
@@ -180,6 +183,7 @@ async function main(): Promise<void> {
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
     applySessionModel(start);
+    applySessionBaseUrl(start);
     traceFile = explicitTarget ?? join(cwd, "traces", `${sessionId}.jsonl`);
     const copied = forkToFile(source, traceFile, args.forkAt);
     log = new EventLog(traceFile, { load: true });
@@ -201,8 +205,35 @@ async function main(): Promise<void> {
   const renderer = new CliRenderer(rl);
   log.subscribe((event) => renderer.handle(event));
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
-  const tools = [new PersistentBashTool({ cwd }), new StrReplaceEditorTool({ cwd })];
   const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
+  // 工具经 registry 装配（M3：三次法则第二次抽接口）；loop 只认注入的 Tool[]。
+  // 子 agent 工具集是主集的探索子集——不含 agent 自身（禁止递归派生）与
+  // todo_write（计划状态属于主上下文）；bash 是子 agent 自己的持久 shell 实例。
+  const subagentTools = new ToolRegistry()
+    .register(new GlobTool({ cwd }))
+    .register(new GrepTool({ cwd }))
+    .register(new StrReplaceEditorTool({ cwd }))
+    .register(new PersistentBashTool({ cwd }))
+    .tools();
+  const tools = new ToolRegistry()
+    .register(new PersistentBashTool({ cwd }))
+    .register(new StrReplaceEditorTool({ cwd }))
+    .register(new GlobTool({ cwd }))
+    .register(new GrepTool({ cwd }))
+    .register(new TodoWriteTool())
+    .register(
+      new SubagentTool({
+        cwd,
+        sessionId,
+        mainLog: log,
+        provider,
+        gate,
+        tools: subagentTools,
+        compactAtTokens,
+        keepChars: compactKeepChars,
+      }),
+    )
+    .tools();
   const contextManager = new ContextManager(log, {
     compactAtTokens,
     keepChars: compactKeepChars,
@@ -210,7 +241,7 @@ async function main(): Promise<void> {
   });
 
   if (!args.resumeFile && !args.forkFile) {
-    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt });
+    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt, baseUrl });
   }
 
   let turnController: AbortController | null = null;

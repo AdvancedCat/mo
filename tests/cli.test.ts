@@ -8,7 +8,8 @@
 import { describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
 import type { Interface } from "node:readline/promises";
-import { startSession, envPositiveInt, InvalidEnvValueError } from "../src/cli.ts";
+import { envPositiveInt, InvalidEnvValueError } from "../src/cli.ts";
+import { startSession } from "../src/core/session.ts";
 import { EventLog } from "../src/core/event-log.ts";
 import { CliRenderer } from "../src/render/cli.ts";
 
@@ -31,6 +32,25 @@ describe("startSession", () => {
     });
     const event = log.persisted().find((e) => e.type === "session/start")!;
     expect((event.data as { systemPrompt: string }).systemPrompt).toBe(longPrompt);
+  });
+
+  it("baseUrl 可选：传入则落盘、缺省则字段不出现（旧流加法演进）", () => {
+    const withUrl = new EventLog(null);
+    startSession(withUrl, {
+      sessionId: "s1", providerName: "p", model: "m", cwd: "/tmp/x", mode: "repl",
+      systemPrompt: "s", baseUrl: "https://example.test/api",
+    });
+    const withData = withUrl.persisted().find((e) => e.type === "session/start")!.data as Record<string, unknown>;
+    expect(withData.baseUrl).toBe("https://example.test/api");
+
+    const withoutUrl = new EventLog(null);
+    startSession(withoutUrl, {
+      sessionId: "s2", providerName: "p", model: "m", cwd: "/tmp/x", mode: "subagent",
+      systemPrompt: "s",
+    });
+    const withoutData = withoutUrl.persisted().find((e) => e.type === "session/start")!.data as Record<string, unknown>;
+    expect("baseUrl" in withoutData).toBe(false);
+    expect(withoutData.mode).toBe("subagent");
   });
 });
 

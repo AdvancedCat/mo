@@ -11,6 +11,7 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { truncateMiddle } from "./truncate.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
 
 /** 交互式命令拦截：无 PTY 下这些命令只会挂死到超时，提前拒绝并给替代方案 */
@@ -217,13 +218,11 @@ Usage notes:
   }
 
   private truncate(text: string): string {
-    if (text.length <= MAX_OUTPUT_CHARS) return text;
-    const half = MAX_OUTPUT_CHARS / 2;
-    const total = text.length;
-    return (
-      `[output truncated: showing the FIRST ${half} and the LAST ${half} of ${total} characters. ` +
-      `Narrow it down — grep for what you need, or use head/tail/sed -n 'N,Mp' to view a specific range.]\n` +
-      `${text.slice(0, half)}\n…[${total - MAX_OUTPUT_CHARS} characters omitted]…\n${text.slice(total - half)}`
+    return truncateMiddle(
+      text,
+      MAX_OUTPUT_CHARS,
+      "output",
+      "Narrow it down — grep for what you need, or use head/tail/sed -n 'N,Mp' to view a specific range.",
     );
   }
 

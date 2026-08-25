@@ -1,0 +1,10 @@
+{
+  "name": "pique",
+  "version": "0.4.2",
+  "description": "a tiny in-process job queue with retries",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "smoke": "node test/smoke.js"
+  }
+}
