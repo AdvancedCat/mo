@@ -71,15 +71,15 @@ export default {
 
 - **零依赖**：插件不需要 import mo 的任何类型——装配层做运行时结构校验（形状不对当场报错，不留到 loop 内炸）。仓库内插件可以用 `satisfies MoPlugin` 拿类型检查。
 - **工厂会被调用两次**（resolve 时的校验探针 + 装配时的真实实例化）：**构造期不得访问 `ctx` 的运行时对象**（探针 ctx 是空壳，访问即炸——这是有意的装配期防线）、**不得有副作用**（如打开文件/起进程，会被执行两次）。需要准备资源就在 `invoke` 内惰性做。
-- **工厂的 `ctx`（ToolContext）**：装配期依赖快照（cwd / sessionId / log / provider / gate / subagentTools / 压缩参数）。显式加载的插件在信任边界内——用户自己选的代码；沙箱化是 M5 的范围。
+- **工厂的 `ctx`（ToolContext）**：装配期依赖快照（cwd / sessionId / log / provider / gate / sandbox（M5 可选，目前仅 bash 工厂消费）/ subagentTools / 压缩参数）。显式加载的插件在信任边界内——用户自己选的代码。
 - **invoke 的返回**：`{ content, isError? }`。对「模型用错了」返回 `isError` 输出回喂自纠错；抛异常由 loop 兜底成错误结果。输出超长自行截断并告知模型如何收窄（loop 另有 32k 兜底）。
-- **权限**：插件工具与内置工具过同一道 PermissionGate（ADR-0007）——插件不能绕过权限层。
+- **权限（M5 定型）**：插件工具与内置工具过同一道 PermissionGate（ADR-0007）——插件不能绕过权限层。规则引擎对未知工具类别（插件工具）fail-closed 到 ask（人工确认）；不因装配期信任而豁免运行时审批。
 
 ## 边界（Not in Scope，spec 冻结）
 
 - ❌ 运行时热插拔 / 自动发现 / 插件市场——插件只在**装配期**按显式路径 import
 - ❌ 通用依赖图插件内核——学组合思想，不造通用框架
-- Sandbox 接口不在 M4 冻结：挂载点是权限层的注入缝（`gate: PermissionGate`），接口随 M5 实践定型
+- Sandbox 接口已随 M5 定型：`ToolContext.sandbox`（`SandboxWrapper`，`--sandbox seatbelt` 时注入）；M4 时预告的「挂载点是权限层的注入缝」最终落位为 bash spawn 缝而非 gate（gate 管决策、sandbox 管执行强制——两轴正交，见 M5 kickoff §1）
 
 ## 与 trace 的关系
 
