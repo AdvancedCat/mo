@@ -19,7 +19,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HOME_SENSITIVE_DIRS } from "./rules.ts";
+import { HOME_CREDENTIAL_FILES, HOME_SENSITIVE_DIRS } from "./rules.ts";
 
 /** 沙箱包装器：bash 工具的 spawn 缝（ToolContext.sandbox 注入） */
 export interface SandboxWrapper {
@@ -59,6 +59,11 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
   // 家目录敏感区禁读（与 rules.ts 的判定同一份清单）：deny 覆盖上面的 allow default
   for (const dir of HOME_SENSITIVE_DIRS) {
     lines.push(`(deny file-read-data (subpath "${realPath(join(opts.home, dir))}"))`);
+  }
+  // 凭据承载文件禁读（终审 F3）：~/.netrc/.npmrc 等——目录清单盖不住的单文件，
+  // 与 HOME_SENSITIVE_DIRS 同出 rules.ts（同一语义一个实现）；rc 类配置不在此列（读禁过宽误伤正常配置读）
+  for (const f of HOME_CREDENTIAL_FILES) {
+    lines.push(`(deny file-read-data (literal "${realPath(join(opts.home, f))}"))`);
   }
   // 网络全禁（含 DNS——真机验证 curl 直接解析失败）
   lines.push("(deny network*)");

@@ -108,9 +108,12 @@ describe("写副作用 → ask（非敏感路径）", () => {
 describe("包装器剥壳", () => {
   it("timeout/env/command/time 内层命令照常判定", () => {
     expect(bash("timeout 5 ls").kind).toBe("allow");
+    expect(bash("timeout 2m ls").kind).toBe("allow");
     expect(bash("env LC_ALL=C sort f").kind).toBe("allow");
+    expect(bash("/usr/bin/env LC_ALL=C sort f").kind).toBe("allow"); // 路径形式归一（终审 F4）
     expect(bash("time git status").kind).toBe("allow");
     expect(bash("command cat x").kind).toBe("allow");
+    expect(bash("command -p ls").kind).toBe("allow");
     expect(bash("timeout 10 npm test").kind).toBe("ask");
   });
 

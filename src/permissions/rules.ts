@@ -73,7 +73,9 @@ export const DANGEROUS_ENV_VARS = new Set([
  * 这里只定义「哪些重定向操作符是写」与敏感路径集合。 */
 export const WRITE_REDIRECT_OPS = new Set([">", ">>", "<>", "&>", "&>>", ">|"]);
 
-/** ~ 下敏感文件/目录（前缀匹配目录，精确匹配文件）；seatbelt.ts 复用做禁读清单（同一语义一个实现） */
+/** ~ 下敏感文件/目录（前缀匹配目录，精确匹配文件）——写敏感判定（policy）用全集；
+ * seatbelt.ts 复用 HOME_SENSITIVE_DIRS 做禁读目录（同一语义一个实现），
+ * 文件的禁读另挑凭据子集 HOME_CREDENTIAL_FILES（读禁过宽会误伤 .gitconfig 等正常配置读） */
 export const HOME_SENSITIVE_DIRS = [
   ".ssh", ".aws", ".gnupg", ".config/git", ".docker", ".kube",
   "Library/LaunchAgents", "Library/LaunchDaemons", "Library/StartupItems",
@@ -83,6 +85,9 @@ const HOME_SENSITIVE_FILES = [
   ".gitconfig", ".inputrc", ".curlrc", ".wgetrc", ".netrc", ".npmrc",
   ".pydistutils.cfg", ".pypirc", ".gemrc", "authorized_keys",
 ];
+/** 凭据承载文件（相对 home）：seatbelt 禁读清单（终审 F3）——rc 类配置是写敏感（持久化向量）
+ *  但不是读秘密，读禁只挑真正含密钥/令牌的文件 */
+export const HOME_CREDENTIAL_FILES = [".netrc", ".npmrc", ".pypirc", ".curlrc", ".wgetrc", ".gemrc"];
 /** 系统敏感路径前缀（绝对路径前缀匹配） */
 const SYSTEM_SENSITIVE_PREFIXES = [
   "/etc", "/System", "/Library", "/private/etc", "/private/var/db",
@@ -151,7 +156,12 @@ export const READONLY_COMMANDS: ReadonlyMap<string, (args: string[]) => boolean>
     uname: () => true,
     hostname: () => true,
     sleep: () => true,
-    sort: () => true,
+    sort: (args) =>
+      // -o/--output 是文件写通道（含 -ro 等黏合短簇）——白名单只保纯只读形态（终审 F1）
+      !args.some((a) =>
+        a === "--output" || a.startsWith("--output=") ||
+        (a.startsWith("-") && !a.startsWith("--") && a.slice(1).includes("o")),
+      ),
     uniq: () => true,
     cut: () => true,
     tr: () => true,
@@ -161,7 +171,9 @@ export const READONLY_COMMANDS: ReadonlyMap<string, (args: string[]) => boolean>
     rev: () => true,
     nl: () => true,
     tac: () => true,
-    diff: () => true,
+    diff: (args) =>
+      // 防御性：diff 族工具的 --output 落盘选项（当前 BSD/GNU diff 均无，出现即不认只读）
+      !args.some((a) => a === "-o" || a === "--output" || a.startsWith("--output=")),
     grep: () => true,
     rg: () => true,
     fd: (args) => !args.some((a) => a === "-x" || a === "--exec" || a.startsWith("--exec-batch")),
@@ -183,12 +195,25 @@ export const READONLY_COMMANDS: ReadonlyMap<string, (args: string[]) => boolean>
       ),
     env: () => false, // env 落到白名单表 = 无内层命令（打印环境变量，可能含 secret）→ 不放行
     git: (args) => {
+      // 全局写/执行副作用选项：--output 落盘（diff/show/log 等共用）、--ext-diff 外部 diff 驱动、
+      // grep 的 -O/--open-files-in-pager（pager 即执行通道）——终审 F1
+      if (args.some((a) =>
+        a === "--output" || a.startsWith("--output=") || a === "--ext-diff" ||
+        a === "--open-files-in-pager" || a.startsWith("--open-files-in-pager=") || a.startsWith("-O"),
+      )) {
+        return false;
+      }
       const sub = args[0] ?? "";
       const readonlySubs = new Set([
         "status", "log", "diff", "show", "blame", "ls-files", "rev-parse", "describe",
         "reflog", "shortlog", "grep", "remote", "cat-file", "ls-tree", "name-rev", "verify",
       ]);
-      if (readonlySubs.has(sub)) return true;
+      if (readonlySubs.has(sub)) {
+        // remote/reflog 的列表形态只读，add/remove/expire 等子操作是写（remote show 还可能出网）
+        if (sub === "remote") return args.slice(1).every((a) => a.startsWith("-"));
+        if (sub === "reflog") return args.length === 1 || args[1] === "show";
+        return true;
+      }
       if (sub === "branch" || sub === "tag") {
         // 列表只读；-d/-D/-m/--edit-* 是写
         return !args.slice(1).some((a) => /^-[dDm]$/.test(a) || a.startsWith("--edit") || a.startsWith("--delete"));

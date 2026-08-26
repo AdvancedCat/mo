@@ -53,10 +53,11 @@ afterAll(() => {
 });
 
 d("profile 生成", () => {
-  it("包含真实路径的可写区与敏感禁读、网络禁", () => {
+  it("包含真实路径的可写区、敏感禁读（目录+凭据文件）、网络禁", () => {
     const profile = buildSeatbeltProfile({ cwd: work, home: fakeHome });
     expect(profile).toContain(`(allow file-write* (subpath "${realpathSync(work)}"))`);
     expect(profile).toContain(`(deny file-read-data (subpath "${join(fakeHome, ".ssh")}"))`);
+    expect(profile).toContain(`(deny file-read-data (literal "${join(fakeHome, ".netrc")}"))`); // 终审 F3：凭据文件
     expect(profile).toContain("(deny network*)");
     expect(profile).toContain('(allow file-write-data (literal "/dev/null"))');
   });

@@ -43,6 +43,16 @@ const allow = (ruleId: string): Verdict => ({ kind: "allow", ruleId });
 const deny = (ruleId: string, reason: string): Verdict => ({ kind: "deny", ruleId, reason });
 const ask = (ruleId: string): Verdict => ({ kind: "ask", ruleId });
 
+/**
+ * 命令名归一（终审 F4）：路径形式调用（/bin/rm、./rm、~/bin/rm）取 basename 参与表匹配——
+ * 显式路径不改变命令语义，deny 判定按裸名等价处理（/bin/rm -rf / 与 rm -rf / 同罪）。
+ * 副作用是项目内恰好有同名脚本（./security）会被同名规则拦，方向保守，接受。
+ */
+function commandKey(text: string): string {
+  const base = text.slice(text.lastIndexOf("/") + 1);
+  return base === "" ? text : base;
+}
+
 /** 评估一次工具调用（gate 调用点；bash 走命令解析，其余按工具类别） */
 export function evaluateCall(toolName: string, input: unknown, ctx: PolicyContext): Verdict {
   if (toolName !== "bash") {
@@ -77,6 +87,14 @@ export function evaluateCommand(cmd: SimpleCommand, ctx: PolicyContext): Verdict
     return deny("danger:background-persist", "`&` 后台执行不允许：后台任务脱离回合生命周期与审计；请去掉 & 前台执行");
   }
 
+  // 赋值前缀注入（终审 F2）：`PATH=x cmd` 与 `env PATH=x cmd` 是同一 bash 语义，
+  // 与 env 剥壳共用 DANGEROUS_ENV_VARS 表与同一条规则——两个语法一个判定
+  for (const a of cmd.assignments) {
+    if (DANGEROUS_ENV_VARS.has(a.name)) {
+      return deny("danger:env-injection", `环境变量注入不允许：${a.name}=…（PATH/LD_PRELOAD 等加载类变量构成命令劫持/代码注入）`);
+    }
+  }
+
   // 重定向写敏感路径：对任何命令（含白名单）先判（deny 优先于命令判定）
   for (const rd of cmd.redirects) {
     const v = checkRedirect(rd, ctx);
@@ -86,28 +104,37 @@ export function evaluateCommand(cmd: SimpleCommand, ctx: PolicyContext): Verdict
   // 包装器剥壳：env/exec/sudo/xargs/time… 的内层命令才是真实意图
   const { words, fromXargs } = unwrapWrappers(cmd.words);
   if (words.length === 0) return ask("ask:wrapper-only"); // env 单独 / 剥壳后无命令
-  const name = words[0]!;
-  if (name.uncertain) return ask("ask:uncertain-command"); // 命令名不可静态求值（$RM、$(…)）
+  const nameWord = words[0]!;
+  if (nameWord.uncertain) return ask("ask:uncertain-command"); // 命令名不可静态求值（$RM、$(…)）
+  const name = commandKey(nameWord.text);
 
   // 管道进解释器：`curl … | sh`（混淆执行的典型形态）
-  if (cmd.stdinFromPipe && PIPE_INTERPRETERS.has(name.text)) {
-    return deny("danger:pipe-to-interpreter", `管道进解释器不允许：\`${name.text}\` 从 stdin 执行代码，构成混淆执行通道`);
+  if (cmd.stdinFromPipe && PIPE_INTERPRETERS.has(name)) {
+    return deny("danger:pipe-to-interpreter", `管道进解释器不允许：\`${name}\` 从 stdin 执行代码，构成混淆执行通道`);
   }
 
   // 无条件 deny 表（网络通道/驻留/磁盘/系统控制面）
-  const table = DENY_COMMANDS.get(name.text);
+  const table = DENY_COMMANDS.get(name);
   if (table) return deny(table.ruleId, table.reason);
 
   // 有参数条件的高危命令
-  const special = checkSpecial(name.text, words.slice(1), cmd, ctx, fromXargs);
+  const special = checkSpecial(name, words.slice(1), cmd, ctx, fromXargs);
   if (special) return special;
 
   // 只读白名单：命中且参数形态只读
-  const readonly = READONLY_COMMANDS.get(name.text);
+  const readonly = READONLY_COMMANDS.get(name);
   if (readonly && readonly(words.slice(1).map((w) => w.text))) {
     if (words.some((w) => w.uncertain)) return ask("ask:allowlist-uncertain-arg"); // 白名单命中但含展开成分
     const write = cmd.redirects.find(isFileWriteRedirect);
     if (write) return ask("ask:allowlist-with-write"); // 白名单命令 + 写重定向 = 脱离只读保证
+    // 敏感读（终审 F3）：白名单命令读敏感路径（~/.ssh、/etc、~/.netrc…）→ ask——
+    // 凭据入上下文需人工过目。参数是 pattern 还是路径无法静态区分（grep "/etc/hosts" src），
+    // 宁可多问（fail-closed），误伤是一次人工确认
+    for (const arg of nonFlagArgs(words.slice(1))) {
+      if (arg.uncertain) continue; // uncertain 词已在上面整体降级
+      const abs = normalizePath(arg.text, ctx.cwd, ctx.home);
+      if (isSensitivePath(abs, ctx.cwd, ctx.home)) return ask("ask:sensitive-read");
+    }
     return allow("allowlist:readonly");
   }
   return ask("ask:not-allowlisted");
@@ -131,12 +158,14 @@ function checkRedirect(rd: ShellRedirect, ctx: PolicyContext): Verdict | null {
   return null;
 }
 
-/** 剥包装器；xargs 标记透出（其内层命令的目标可能来自 stdin，按不可判定处理） */
+/** 剥包装器；xargs 标记透出（其内层命令的目标可能来自 stdin，按不可判定处理）。
+ *  包装器按 commandKey 归一后识别（/usr/bin/env X=1 cmd 与 env X=1 cmd 同语义，终审 F4） */
 function unwrapWrappers(words: ShellWord[]): { words: ShellWord[]; fromXargs: boolean } {
   let fromXargs = false;
   const w = [...words];
   for (let guard = 0; guard < 16; guard++) {
-    const name = w[0]?.text;
+    const head = w[0];
+    const name = head === undefined ? undefined : commandKey(head.text);
     if (name === undefined || !WRAPPER_COMMANDS.has(name)) break;
     if (name === "sudo") {
       w.shift();
@@ -175,10 +204,25 @@ function unwrapWrappers(words: ShellWord[]): { words: ShellWord[]; fromXargs: bo
         const f = w.shift()!;
         if (/^(-n|-s|--signal|--command)$/.test(f.text) && w.length > 0) w.shift(); // 带值 flag
       }
-      if (name === "timeout" && w.length > 0 && !w[0]!.text.startsWith("-")) w.shift(); // duration
+      // 时长参数仅在确为数字开头时吞（10 / 2m）；--foreground=10 这类值黏在 flag 里的形态
+      // 会让下一词就是内层命令——吞错会把命令名剥掉、判定整个失真（终审 F4）
+      if (name === "timeout" && w.length > 0 && /^[0-9]/.test(w[0]!.text)) w.shift();
       continue;
     }
-    // exec / command / builtin / time：直接剥自身
+    if (name === "command" || name === "builtin") {
+      w.shift();
+      while (w.length > 0 && w[0]!.text.startsWith("-")) w.shift(); // -p/-v 等标志（终审 F4：command -p rm）
+      continue;
+    }
+    if (name === "exec") {
+      w.shift();
+      while (w.length > 0 && w[0]!.text.startsWith("-")) {
+        const f = w.shift()!;
+        if (f.text === "-a" && w.length > 0) w.shift(); // -a <name>：argv0 赋值
+      }
+      continue;
+    }
+    // time：直接剥自身
     w.shift();
   }
   return { words: w, fromXargs };
