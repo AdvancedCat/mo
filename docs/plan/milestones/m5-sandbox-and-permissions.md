@@ -36,4 +36,16 @@
 
 ## Retro
 
-（完成后填写）
+**交付**（1 天完成，预估 1–2 周）：`src/permissions/` 五个新文件（shell-parser 400 行 / rules / policy / mode-gate / seatbelt）+ gate/loop/cli/args/bash 最小改动（loop.ts 净增 4 行——通道位置未动，符合 ADR-0007 的 M5 预告）。测试 344 个（+113），全套绿；DoD 三项均有真机证据。
+
+**学到了什么**：
+
+1. **正交分解是安全设计的骨架**（对照 Codex 的最大收获）：「能做什么」（沙箱物理边界）与「何时问人」（审批流程）拆开后各自演进、自由组合，任一层出错另一层兜底。如果把两者揉在一起（比如把白名单判断塞进沙箱 profile），每一档组合都要重新推理一遍。
+2. **白名单的可靠性边界 = uncertain 的一等公民化**（ADR-0008）：与其追求解析一切 bash 语义（不可能），不如把「解析不了」变成显式输出并 fail-closed。三家（Codex/Claude Code/mo）殊途同归——解析是降噪手段，不是安全边界本身。
+3. **隐性执行点是解析器的真正难点**：引号拼接、ANSI-C 转义这些「混淆」反而是简单的（归一化即破）；容易漏的是命令替换、进程替换、find -exec、xargs、eval/sh -c、管道进解释器这些**语法上完全合法的执行点**。每漏一个就是一个绕过通道。
+4. **deny 文案是行为接口**：edit-only 真机跑 T001 时，模型收到改道文案后立刻切换 grep+editor 并在总结里主动说明环境限制——错误消息的质量直接决定模型的自纠错路径，比拦截次数更能说明权限层做对了。
+5. **Seatbelt 实战的坑在路径语义**：subpath 不解析符号链接（/tmp ≠ /private/tmp）、/dev/null 被全局写禁误伤、sandbox-exec deprecated 但无替代。真机验证不可省——静态写 profile 与实际行为之间隔着一个内核。
+
+**与业界实现的差异**：见 [docs/notes/m5-sandbox-notes.md](../notes/m5-sandbox-notes.md)（正交矩阵、三家解析路线、长驻 shell vs 每命令包装）。
+
+**给 M6 的输入**：危险命令样例集（37 条钉死测试）可作为后续「改动→通过率」评估的固定资产；权限决策的审计事件（source/matched）让 trace 多了一个可分析维度。
