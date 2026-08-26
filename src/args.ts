@@ -22,6 +22,10 @@ export interface CliArgs {
   configFile?: string | undefined;
   /** 插件模块路径（M4，可多次；加载即激活） */
   pluginFiles: string[];
+  /** 权限模式（M5）：ask（默认）| auto | edit-only；与 --yes 互斥 */
+  permission?: "ask" | "auto" | "edit-only" | undefined;
+  /** 系统级沙箱（M5）：none（默认）| seatbelt（macOS） */
+  sandbox?: "none" | "seatbelt" | undefined;
 }
 
 const DEFAULT_MODEL = "glm-5.3";
@@ -35,7 +39,9 @@ export const USAGE = `mo — minimal coding agent（学习项目）
   mo --fork <file> [--at <seq>]   从 trace 文件分叉出新会话（拷贝 seq<=N 前缀到新文件）
   mo --replay <file>      确定性验证：本地重放校验事件流（不调 API、不执行工具）
 选项：
-  --yes              所有工具自动放行（权限决策仍入 trace）
+  --yes              所有工具自动放行（权限决策仍入 trace；与 --permission 互斥）
+  --permission <m>   权限模式（M5）：ask（默认，逐次确认）| auto（白名单内放行）| edit-only（禁 shell，仅文件编辑）
+  --sandbox <s>      系统级沙箱（M5）：none（默认）| seatbelt（macOS Seatbelt：工作区+/tmp 可写、网络禁、其余只读）
   --model <id>       模型 id（默认取 MO_MODEL，再默认 ${DEFAULT_MODEL}）
   --base-url <url>   API 端点（默认取 MO_BASE_URL，再默认 GLM Anthropic 兼容端点）
   --api-key <key>    API key（默认取 MO_API_KEY / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY，可写入仓库根 .env）
@@ -115,6 +121,22 @@ export function parseArgs(argv: string[]): CliArgs {
       case "--plugin":
         args.pluginFiles.push(needValue(arg, rest));
         break;
+      case "--permission": {
+        const value = needValue(arg, rest);
+        if (value !== "ask" && value !== "auto" && value !== "edit-only") {
+          throw new UnknownArgError(`--permission 只接受 ask | auto | edit-only（当前拿到：${value}）`);
+        }
+        args.permission = value;
+        break;
+      }
+      case "--sandbox": {
+        const value = needValue(arg, rest);
+        if (value !== "none" && value !== "seatbelt") {
+          throw new UnknownArgError(`--sandbox 只接受 none | seatbelt（当前拿到：${value}）`);
+        }
+        args.sandbox = value;
+        break;
+      }
       case "--help":
       case "-h":
         process.stdout.write(USAGE);
@@ -140,6 +162,12 @@ export function parseArgs(argv: string[]): CliArgs {
   }
   if (args.replayFile && (args.presetName !== undefined || args.configFile !== undefined || args.pluginFiles.length > 0)) {
     throw new UnknownArgError("--replay 是本地验证，不装配运行形态，不与 --preset/--config/--plugin 组合");
+  }
+  if (args.yes && args.permission !== undefined) {
+    throw new UnknownArgError("--yes 是全放行档位，与 --permission 的模式化决策互斥；二选一");
+  }
+  if (args.replayFile && (args.permission !== undefined || args.sandbox !== undefined)) {
+    throw new UnknownArgError("--replay 不执行工具，权限模式与沙箱无处生效，不与 --permission/--sandbox 组合");
   }
   if (args.forkAt !== undefined && !args.forkFile) {
     throw new UnknownArgError("--at 只能与 --fork 搭配使用");

@@ -97,4 +97,22 @@ describe("parseArgs", () => {
       expect(() => parseArgs(argv)).toThrow(/--replay/);
     }
   });
+
+  it("--permission / --sandbox 解析与非法值（M5）", () => {
+    expect(parseArgs(["--permission", "auto"]).permission).toBe("auto");
+    expect(parseArgs(["--permission", "edit-only"]).permission).toBe("edit-only");
+    expect(parseArgs([]).permission).toBeUndefined(); // 默认 ask 在 cli.ts 装配层落
+    expect(parseArgs(["--sandbox", "seatbelt"]).sandbox).toBe("seatbelt");
+    expect(() => parseArgs(["--permission", "always"])).toThrow(/--permission/);
+    expect(() => parseArgs(["--sandbox", "docker"])).toThrow(/--sandbox/);
+  });
+
+  it("--yes 与 --permission 互斥：全放行与模式化决策语义冲突（M5）", () => {
+    expect(() => parseArgs(["--yes", "--permission", "auto"])).toThrow(/互斥/);
+  });
+
+  it("--replay 不与 --permission/--sandbox 组合（M5：不执行工具，无处生效）", () => {
+    expect(() => parseArgs(["--replay", "a.jsonl", "--permission", "auto"])).toThrow(/--replay/);
+    expect(() => parseArgs(["--replay", "a.jsonl", "--sandbox", "seatbelt"])).toThrow(/--replay/);
+  });
 });
