@@ -271,7 +271,7 @@ async function main(): Promise<void> {
     log,
     provider,
     gate,
-    sandbox,
+    ...(sandbox !== undefined ? { sandbox } : {}),
     subagentTools: [],
     compactAtTokens,
     keepChars: compactKeepChars,

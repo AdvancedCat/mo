@@ -26,7 +26,7 @@ export const BUILTIN_TOOL_NAMES = [
 
 export const BUILTIN_TOOLS: Record<string, ToolFactory> = {
   // sandbox（M5 --sandbox seatbelt）：包装长驻 bash 的 spawn，命令级网络/越界写由 macOS 拒绝
-  bash: (ctx: ToolContext) => new PersistentBashTool({ cwd: ctx.cwd, sandbox: ctx.sandbox }),
+  bash: (ctx: ToolContext) => new PersistentBashTool({ cwd: ctx.cwd, ...(ctx.sandbox !== undefined ? { sandbox: ctx.sandbox } : {}) }),
   str_replace_editor: (ctx: ToolContext) => new StrReplaceEditorTool({ cwd: ctx.cwd }),
   glob: (ctx: ToolContext) => new GlobTool({ cwd: ctx.cwd }),
   grep: (ctx: ToolContext) => new GrepTool({ cwd: ctx.cwd }),
