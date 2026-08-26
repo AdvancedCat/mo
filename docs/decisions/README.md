@@ -22,4 +22,5 @@ ADR 的低门槛版：不够格进 ADR 的一般性结论（特性设计、技�
 
 | 日期 | 结论 | 影响 |
 |---|---|---|
+| 2026-08-26 | [M5 开工决策：两轴正交、verdict 三态、模式矩阵与 Seatbelt 形态](2026-08-26-m5-kickoff-decisions.md) | ADR-0008、M5 spec、src/permissions/ 等（见文末影响清单） |
 | 2026-08-20 | [M1 第二轮评审采纳：全管线取消语义、maxTokens 穿透、EOF 挂起提问修复；M2/M4 spec 修订](2026-08-20-m1-round2-review-adoption.md) | loop / anthropic / render / cli + 8 测试；M2、M4 spec |
