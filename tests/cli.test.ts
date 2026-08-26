@@ -83,10 +83,10 @@ describe("CliRenderer.ask", () => {
   it("y → true；n → false", async () => {
     const rl = fakeRl();
     const renderer = new CliRenderer(rl);
-    const yes = renderer.ask({ toolName: "bash", inputPreview: "ls" });
+    const yes = renderer.ask({ toolName: "bash", inputPreview: "ls", input: { command: "ls" } });
     rl.emit("line", "y");
     expect(await yes).toBe(true);
-    const no = renderer.ask({ toolName: "bash", inputPreview: "ls" });
+    const no = renderer.ask({ toolName: "bash", inputPreview: "ls", input: { command: "ls" } });
     rl.emit("line", "n");
     expect(await no).toBe(false);
   });
@@ -95,7 +95,7 @@ describe("CliRenderer.ask", () => {
     const rl = fakeRl();
     const renderer = new CliRenderer(rl);
     const controller = new AbortController();
-    const pending = renderer.ask({ toolName: "bash", inputPreview: "ls" }, controller.signal);
+    const pending = renderer.ask({ toolName: "bash", inputPreview: "ls", input: { command: "ls" } }, controller.signal);
     controller.abort();
     expect(await pending).toBe(false);
   });
@@ -104,10 +104,10 @@ describe("CliRenderer.ask", () => {
     const rl = fakeRl();
     const renderer = new CliRenderer(rl);
     // 曾经的 bug：lineWaiter 只听 'line'，stdin 关闭后 'line' 永不再来，提问永远挂起
-    const pending = renderer.ask({ toolName: "bash", inputPreview: "ls" });
+    const pending = renderer.ask({ toolName: "bash", inputPreview: "ls", input: { command: "ls" } });
     rl.emit("close");
     expect(await pending).toBe(false);
     // stdin 已死：后续任何提问必须立即失败而不是挂死进程
-    await expect(renderer.ask({ toolName: "bash", inputPreview: "ls" })).resolves.toBe(false);
+    await expect(renderer.ask({ toolName: "bash", inputPreview: "ls", input: { command: "ls" } })).resolves.toBe(false);
   });
 });

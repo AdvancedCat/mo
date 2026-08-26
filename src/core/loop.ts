@@ -167,12 +167,13 @@ async function executeToolCall(
     return;
   }
 
-  // 权限门禁（ADR-0007）：请求与决策都入日志（审计即 traceability）
+  // 权限门禁（ADR-0007）：请求与决策都入日志（审计即 traceability）。
+  // M5：完整 input 传给 gate（规则引擎判定 bash 命令需要原文，不能依赖截断预览）
   const inputPreview = JSON.stringify(use.input).slice(0, 200);
   log.append("permission/request", { callId: use.id, toolName: use.name, inputPreview });
   let decision: Awaited<ReturnType<PermissionGate["request"]>>;
   try {
-    decision = await gate.request({ toolName: use.name, inputPreview }, signal);
+    decision = await gate.request({ toolName: use.name, inputPreview, input: use.input }, signal);
   } catch (err) {
     decision = { kind: "deny", reason: `approval channel failed: ${String(err)}` }; // fail-closed
   }
@@ -180,6 +181,8 @@ async function executeToolCall(
     callId: use.id,
     decision: decision.kind,
     auto: decision.kind === "allow" && decision.auto === true,
+    ...(decision.source !== undefined ? { source: decision.source } : {}),
+    ...(decision.matched !== undefined ? { matched: decision.matched } : {}),
     ...(decision.kind === "deny" ? { reason: decision.reason } : {}),
   });
 

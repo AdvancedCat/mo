@@ -198,6 +198,10 @@ export interface PermissionDecisionData {
   decision: "allow" | "deny";
   /** true = --yes 自动放行等非人工决策，仍走同一通道入日志（审计不缺位） */
   auto: boolean;
+  /** 决策来源（M5，可选加法不 bump schema）：rule=规则引擎 / mode=模式规则 / user=人工 / yes=--yes */
+  source?: "rule" | "mode" | "user" | "yes";
+  /** 命中的规则 id（M5）：如 danger:pipe-to-interpreter、allowlist:readonly */
+  matched?: string;
   reason?: string;
 }
 

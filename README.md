@@ -21,9 +21,11 @@
 
 ## 当前状态
 
-M1–M3 已完成（minimal agent → 可观测与可恢复 → 能力扩展，mini-eval 6/6，详见 [docs/eval/runs/](docs/eval/runs/) 与 [roadmap](docs/plan/roadmap.md)）。
+M1–M4 已完成（minimal agent → 可观测与可恢复 → 能力扩展 → 插件化，详见 [docs/eval/runs/](docs/eval/runs/) 与 [roadmap](docs/plan/roadmap.md)）。
 
-**M4 — 插件化（已完成，2026-08-25）**：`--preset minimal|standard` 纯配置切运行形态（核心 loop 零改动），`--plugin <path>` 装配期加载第三方工具，`--config <json>` 声明式自定义组合。minimal 形态重跑 M1 任务集 **5/5**（与 M1 基线一致）、standard **6/6**。接口文档见 [docs/plugins.md](docs/plugins.md)。用法：`npm run mo -- --preset minimal`（REPL）/ `npm run mo -- -p "<任务>" --yes`。
+**M4 — 插件化（已完成，2026-08-25）**：`--preset minimal|standard` 纯配置切运行形态（核心 loop 零改动），`--plugin <path>` 装配期加载第三方工具，`--config <json>` 声明式自定义组合。minimal 形态重跑 M1 任务集 **5/5**（与 M1 基线一致）、standard **6/6**。接口文档见 [docs/plugins.md](docs/plugins.md)。
+
+**M5 — 沙箱与权限（2026-08-26）**：ADR-0007 的权限通道上构建两轴体系——权限决策层（bash 命令静态解析 + 规则引擎 verdict 三态 × 模式矩阵 `--permission ask|auto|edit-only`，ADR-0008 uncertain fail-closed）与 macOS Seatbelt 系统级沙箱（`--sandbox seatbelt`，workspace-write 式，与权限模式正交）。五类危险命令（递归删除/网络外传/写敏感路径/后台驻留/混淆）全部前置拦截且审计事件可归因（source + 命中规则）。对照笔记见 [docs/notes/m5-sandbox-notes.md](docs/notes/m5-sandbox-notes.md)。
 
 ## 管理方式
 

@@ -5,6 +5,7 @@
  * REPL 与 -p（一次性，eval 自动化用）两种入口共享同一内核。
  */
 import { join, resolve } from "node:path";
+import { homedir } from "node:os";
 import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,7 +18,9 @@ import { ContextManager, DEFAULT_COMPACT_AT_TOKENS, DEFAULT_KEEP_CHARS, makeProv
 import { runTurn } from "./core/loop.ts";
 import { AnthropicCompatProvider } from "./provider/anthropic.ts";
 import { assembleTools, isBuiltinPreset, presetSnapshot, resolvePreset, verifySessionPreset, PresetError } from "./preset/assemble.ts";
-import { AutoGate, CliGate, type PermissionGate } from "./permissions/gate.ts";
+import { AutoGate, type PermissionGate } from "./permissions/gate.ts";
+import { ModeGate } from "./permissions/mode-gate.ts";
+import { SeatbeltSandbox, checkSeatbeltAvailable, type SandboxWrapper } from "./permissions/seatbelt.ts";
 import { CliRenderer } from "./render/cli.ts";
 import type { Renderer } from "./render/types.ts";
 import { buildSystemPrompt } from "./prompt.ts";
@@ -229,7 +232,18 @@ async function main(): Promise<void> {
   const renderer: Renderer = new CliRenderer(rl);
   log.subscribe((event) => renderer.handle(event));
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
-  const gate: PermissionGate = args.yes ? new AutoGate() : new CliGate(renderer.ask);
+  // 权限门禁（M5）：--yes 全放行（eval 自动化）；否则按权限模式走规则引擎 + 模式处置矩阵。
+  // 规则引擎的工作区 = 会话 cwd，家目录用于敏感路径判定（~/.ssh 等）。
+  const gate: PermissionGate = args.yes
+    ? new AutoGate()
+    : new ModeGate(args.permission ?? "ask", renderer.ask, { cwd, home: homedir() });
+  // 系统级沙箱（M5，与权限模式正交）：--sandbox seatbelt 时包装 bash 的 spawn。
+  // 不可用即明确报错退出，不静默降级（沙箱是安全边界，静默降级 = 假装安全）。
+  let sandbox: SandboxWrapper | undefined;
+  if (args.sandbox === "seatbelt") {
+    checkSeatbeltAvailable();
+    sandbox = new SeatbeltSandbox({ cwd, home: homedir() });
+  }
 
   // 运行形态装配（M4）：preset 声明（纯数据）→ 插件装配期加载 → 工具实例化。
   // loop 只认注入的 Tool[] 与 LoopDeps 既有字段（maxIterations/maxTokens 由
@@ -257,6 +271,7 @@ async function main(): Promise<void> {
     log,
     provider,
     gate,
+    ...(sandbox !== undefined ? { sandbox } : {}),
     subagentTools: [],
     compactAtTokens,
     keepChars: compactKeepChars,

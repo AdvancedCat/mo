@@ -82,6 +82,15 @@ export class CliRenderer {
         process.stdout.write(`${DIM}⟐ 权限请求 ${d.toolName} ${d.inputPreview}${RESET}\n`);
         break;
       }
+      case "permission/decision": {
+        const d = event.data as { decision: string; source?: string; matched?: string; reason?: string };
+        this.finishChunkLine();
+        const mark = d.decision === "allow" ? "✓" : "✗";
+        const via = d.source !== undefined ? ` · ${d.source}${d.matched !== undefined ? `:${d.matched}` : ""}` : "";
+        const reason = d.reason !== undefined ? ` · ${d.reason}` : "";
+        process.stdout.write(`${DIM}⟐ 权限决策 ${mark} ${d.decision}${via}${reason}${RESET}\n`);
+        break;
+      }
       case "tool/result":
         this.handleToolResult(event.data as ToolResultData);
         break;
@@ -151,7 +160,7 @@ export class CliRenderer {
     }
   }
 
-  /** 权限提问（注入给 CliGate）：渲染层承担提问（ADR-0007 决策 2）；
+  /** 权限提问（注入给 ModeGate）：渲染层承担提问（ADR-0007 决策 2）；
    *  signal 中止（回合被 Ctrl-C 打断）或 stdin 关闭（EOF）时立即放弃提问，
    *  返回 false 交由 gate 走 deny——fail-closed */
   readonly ask: AskFn = async (info: PermissionCallInfo, signal?: AbortSignal): Promise<boolean> => {
