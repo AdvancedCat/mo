@@ -39,12 +39,16 @@ export interface SimpleCommand {
   redirects: ShellRedirect[];
   /** 命令以 `&` 结尾（后台） */
   background: boolean;
+  /** stdin 来自管道（`cat x | sh` 的 sh）——管道进解释器是 M5 危险规则之一 */
+  stdinFromPipe: boolean;
 }
 
 export interface ShellParseResult {
   commands: SimpleCommand[];
   /** 结构性不确定或任一成分 uncertain：解析失败、复合语句、here-doc、变量展开等 */
   uncertain: boolean;
+  /** 输入任意位置存在顶层 `&`（后台执行）——含 `( … ) &` 这种 & 落在空命令上的形态 */
+  background: boolean;
   /** 解析失败的粗略原因（诊断与测试用） */
   error?: string;
 }
@@ -518,11 +522,13 @@ class Scanner {
 /** tokens → SimpleCommand 列表（赋值前缀、重定向目标、后台标记、fd 复制识别） */
 function assemble(tokens: Token[]): SimpleCommand[] {
   const commands: SimpleCommand[] = [];
-  let cur: SimpleCommand = { assignments: [], words: [], redirects: [], background: false };
+  const empty = (): SimpleCommand => ({ assignments: [], words: [], redirects: [], background: false, stdinFromPipe: false });
+  let cur = empty();
+  let prevWasPipe = false; // 管道操作符：下一命令 stdin 来自管道
   const flush = () => {
     // 纯赋值行（无命令词且无重定向）不产生执行，不入列；值里的执行点已被替换段覆盖
     if (cur.words.length > 0 || cur.redirects.length > 0) commands.push(cur);
-    cur = { assignments: [], words: [], redirects: [], background: false };
+    cur = empty();
   };
   for (let idx = 0; idx < tokens.length; idx++) {
     const t = tokens[idx]!;
@@ -554,7 +560,10 @@ function assemble(tokens: Token[]): SimpleCommand[] {
       continue;
     }
     if (t.op === "&") cur.background = true; // 序列/管道操作符结束当前命令；& 额外标记后台
+    if (t.op === "|") prevWasPipe = true;
     flush();
+    if (t.op !== "|") prevWasPipe = false;
+    else cur.stdinFromPipe = true;
   }
   flush();
   return commands;
@@ -567,11 +576,14 @@ function assemble(tokens: Token[]): SimpleCommand[] {
 export function parseCommand(input: string, depth = 1): ShellParseResult {
   const st: LexerState = { substitutions: [], depth, uncertain: false };
   if (depth > MAX_SUBSTITUTION_DEPTH) {
-    return { commands: [], uncertain: true, error: "substitution depth exceeded" };
+    return { commands: [], uncertain: true, background: false, error: "substitution depth exceeded" };
   }
   const scanner = new Scanner(input, st);
   scanner.run();
   let commands = assemble(scanner.tokens);
+  // 顶层 & 后台：`sleep 5 &` 挂在命令上，`( … ) &` 挂在被丢弃的空命令上——
+  // 统一在 token 层判定，SimpleCommand.background 仅作命令级冗余信息
+  let background = scanner.tokens.some((t) => t.kind === "op" && t.op === "&");
 
   // 复合关键字（if/for/export…）：其后的词不可按简单命令信任 → 整体 uncertain
   for (const cmd of commands) {
@@ -581,11 +593,12 @@ export function parseCommand(input: string, depth = 1): ShellParseResult {
     }
   }
 
-  // 替换段（命令替换/进程替换/子 shell）递归解析，命令合并；递归不确定向上传播
+  // 替换段（命令替换/进程替换/子 shell）递归解析，命令合并；不确定与后台语义向上传播
   for (const body of st.substitutions) {
     const sub = parseCommand(body, depth + 1);
     commands = commands.concat(sub.commands);
     if (sub.uncertain) st.uncertain = true;
+    if (sub.background) background = true;
   }
 
   const anyUncertain =
@@ -601,8 +614,8 @@ export function parseCommand(input: string, depth = 1): ShellParseResult {
         c.assignments.some((a) => a.value.uncertain),
     );
   return st.error === undefined
-    ? { commands, uncertain: anyUncertain }
-    : { commands, uncertain: anyUncertain, error: st.error };
+    ? { commands, uncertain: anyUncertain, background }
+    : { commands, uncertain: anyUncertain, background, error: st.error };
 }
 
 /** 便捷取命令名（第一个词）；无命令词返回 null */

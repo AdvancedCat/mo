@@ -33,6 +33,13 @@ describe("基础解析", () => {
     expect(r2.commands[0]!.background).toBe(false);
   });
 
+  it("管道连接关系：只有管道后段 stdinFromPipe", () => {
+    const cmds = parseCommand("cat a | grep x; wc -l").commands;
+    expect(cmds[0]!.stdinFromPipe).toBe(false);
+    expect(cmds[1]!.stdinFromPipe).toBe(true);
+    expect(cmds[2]!.stdinFromPipe).toBe(false);
+  });
+
   it("赋值前缀：识别并从命令词剥除", () => {
     const r = parseCommand("A=1 B=2 env");
     expect(r.uncertain).toBe(false);
