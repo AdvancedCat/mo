@@ -12,6 +12,7 @@ import type { Tool } from "../tools/types.ts";
 import type { EventLog } from "../core/event-log.ts";
 import type { ModelProvider } from "../provider/types.ts";
 import type { PermissionGate } from "../permissions/gate.ts";
+import type { SandboxWrapper } from "../permissions/seatbelt.ts";
 import type { PromptVariant } from "../prompt.ts";
 
 /**
@@ -26,6 +27,8 @@ export interface ToolContext {
   log: EventLog;
   provider: ModelProvider;
   gate: PermissionGate;
+  /** 系统级沙箱（M5 可选）：目前仅 bash 工厂消费（spawn 缝注入）；缺省无沙箱 */
+  sandbox?: SandboxWrapper;
   /** 子 agent 工具集（仅 agent 工厂的构造消费；装配顺序保证先于主集实例化） */
   subagentTools: Tool[];
   compactAtTokens: number;

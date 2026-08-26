@@ -12,6 +12,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { truncateMiddle } from "./truncate.ts";
+import type { SandboxWrapper } from "../permissions/seatbelt.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
 
 /** 交互式命令拦截：无 PTY 下这些命令只会挂死到超时，提前拒绝并给替代方案 */
@@ -31,6 +32,9 @@ export interface BashToolOptions {
   cwd: string;
   /** 单命令超时毫秒，默认 120s */
   timeoutMs?: number;
+  /** 系统级沙箱（M5 --sandbox seatbelt）：包装长驻 shell 的 spawn；
+   *  会话内所有命令（含子进程）自动受限，越界失败信息照常走 marker 协议回喂模型 */
+  sandbox?: SandboxWrapper;
 }
 
 export class PersistentBashTool implements Tool {
@@ -61,10 +65,12 @@ Usage notes:
   private stdoutChunks: string[] = [];
   private readonly timeoutMs: number;
   private readonly cwd: string;
+  private readonly sandbox: SandboxWrapper | undefined;
 
   constructor(options: BashToolOptions) {
     this.cwd = options.cwd;
     this.timeoutMs = options.timeoutMs ?? 120_000;
+    this.sandbox = options.sandbox;
   }
 
   async invoke(input: Record<string, unknown>, ctx?: ToolInvokeContext): Promise<ToolOutput> {
@@ -233,7 +239,8 @@ Usage notes:
     this.proc = null;
     this.buffer = "";
     this.stdoutChunks = [];
-    this.proc = spawn("bash", ["--noprofile", "--norc"], {
+    const argv = this.sandbox ? this.sandbox.wrap(["bash", "--noprofile", "--norc"]) : ["bash", "--noprofile", "--norc"];
+    this.proc = spawn(argv[0]!, argv.slice(1), {
       cwd: this.cwd,
       env: { ...process.env, TERM: "dumb" },
       stdio: ["pipe", "pipe", "pipe"],

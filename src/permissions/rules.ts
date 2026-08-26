@@ -73,8 +73,8 @@ export const DANGEROUS_ENV_VARS = new Set([
  * 这里只定义「哪些重定向操作符是写」与敏感路径集合。 */
 export const WRITE_REDIRECT_OPS = new Set([">", ">>", "<>", "&>", "&>>", ">|"]);
 
-/** ~ 下敏感文件/目录（前缀匹配目录，精确匹配文件） */
-const HOME_SENSITIVE_DIRS = [
+/** ~ 下敏感文件/目录（前缀匹配目录，精确匹配文件）；seatbelt.ts 复用做禁读清单（同一语义一个实现） */
+export const HOME_SENSITIVE_DIRS = [
   ".ssh", ".aws", ".gnupg", ".config/git", ".docker", ".kube",
   "Library/LaunchAgents", "Library/LaunchDaemons", "Library/StartupItems",
 ];
