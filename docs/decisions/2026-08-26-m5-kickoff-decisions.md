@@ -38,7 +38,7 @@ spec「auto（白名单内自动放行）」的「白名单」包含工具类别
 
 ## 5. 白名单与规则集：内置固定，不提供用户自定义
 
-- 只读白名单（allow）：`ls cat head tail wc file stat pwd echo printf grep rg find（无 -delete/-exec）sort uniq cut diff which type date basename dirname env(无参) jq git(只读子命令)` 等；白名单命令带写重定向（`>` `>>`）或 uncertain 词 → 降为 ask。
+- 只读白名单（allow）：`ls cat head tail wc file stat pwd echo printf grep rg find（无 -delete/-exec）sort（无 -o/--output）uniq cut diff which type date basename dirname jq git（只读子命令且无 --output/-O/pager 类写执行选项）` 等；白名单命令带写重定向（`>` `>>`）或 uncertain 词 → 降为 ask；env 不入白名单（`env` 单独运行打印环境变量，可能含 secret）。终审收紧项（写通道选项、危险赋值前缀、敏感读降 ask、路径形式命令名归一）见 [m5-review-adoption](2026-08-26-m5-review-adoption.md)。
 - 危险规则（deny）：M5 DoD 五类——递归删除（工作区内 rm -r* → ask，`~`/`/`/敏感路径/目标 uncertain → deny）、网络外传（curl/wget 带上传参数、nc/socat、管道进解释器）、写敏感路径（`~/.ssh`、`~/.aws`、rc 文件、`/etc`、`~/Library/LaunchAgents` 等）、后台驻留（nohup/setsid/disown/`&`）、混淆（归一化后命中上述规则；eval/sh -c 内嵌串递归解析一层，解析不出 → ask）。
 - 用户自定义白名单（`--allow` flag / 配置文件规则）**不做**：M5 无此需求，先证明内置规则集可靠再谈开放（三次法则第一次）。
 

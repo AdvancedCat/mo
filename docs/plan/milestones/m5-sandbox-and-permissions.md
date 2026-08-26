@@ -1,6 +1,6 @@
 # M5 — 沙箱与权限
 
-- 状态：实现完成，待评审合并
+- 状态：已完成（终审通过，随本轮合入 main；tag m5-sandbox-and-permissions）
 - 预估周期：1–2 周
 - 前置依赖：M4 完成
 
@@ -23,7 +23,7 @@
 ## DoD
 
 1. [x] 构造 5 类危险命令样例（递归删除、网络外传、写敏感路径、后台驻留、混淆命令），全部被拦截且审计事件完整；
-   （`tests/danger-commands.test.ts` 钉死 37 条样例：五类全部 verdict=deny 并可归因到具体规则；`tests/mode-gate.test.ts` 经 runTurn 真实管线验证 decision 事件携带 source + matched + reason）
+   （`tests/danger-commands.test.ts` 钉死 43 条 deny 样例：五类全部 verdict=deny 并可归因到具体规则，终审补充组覆盖赋值注入/路径形式/剥壳缺口；另 13 条 ask 断言钉死 fail-closed 与白名单收紧口径；`tests/mode-gate.test.ts` 经 runTurn 真实管线验证 decision 事件携带 source + matched + reason）
 2. [x] `edit-only` 模式下 bash 工具不可用，任务仍可走文件编辑完成；
    （真机：T001 跨文件重构任务 `--permission edit-only` 跑通，verify 3/3；trace 显示 8 次编辑放行 + 1 次 bash 被 mode 规则拒绝并回喂改道文案，模型全程未用 shell）
 3. [x] （若做 Seatbelt）沙箱内逃逸样例测试通过。
@@ -36,7 +36,7 @@
 
 ## Retro
 
-**交付**（1 天完成，预估 1–2 周）：`src/permissions/` 五个新文件（shell-parser 400 行 / rules / policy / mode-gate / seatbelt）+ gate/loop/cli/args/bash 最小改动（loop.ts 净增 4 行——通道位置未动，符合 ADR-0007 的 M5 预告）。测试 344 个（+113），全套绿；DoD 三项均有真机证据。
+**交付**（1 天完成，预估 1–2 周）：`src/permissions/` 五个新文件（shell-parser 624 行 / rules / policy / mode-gate / seatbelt）+ gate/loop/cli/args/bash 最小改动（loop.ts 净增 4 行——通道位置未动，符合 ADR-0007 的 M5 预告）。测试 354 个（+123，含终审修复补充组），全套绿；DoD 三项均有真机证据。终审轮发现与处置见 [decisions/2026-08-26-m5-review-adoption](../../decisions/2026-08-26-m5-review-adoption.md)。
 
 **学到了什么**：
 
@@ -48,4 +48,4 @@
 
 **与业界实现的差异**：见 [docs/notes/m5-sandbox-notes.md](../notes/m5-sandbox-notes.md)（正交矩阵、三家解析路线、长驻 shell vs 每命令包装）。
 
-**给 M6 的输入**：危险命令样例集（37 条钉死测试）可作为后续「改动→通过率」评估的固定资产；权限决策的审计事件（source/matched）让 trace 多了一个可分析维度。
+**给 M6 的输入**：危险命令样例集（43 条 deny 钉死测试）可作为后续「改动→通过率」评估的固定资产；权限决策的审计事件（source/matched）让 trace 多了一个可分析维度。
