@@ -41,12 +41,12 @@
 
 ## 6. prompt 变体：v1 / v2 并存
 
-- minimal 用 v1（从 git 历史 `162f068` 恢复——它正好是 v2 减去四个 M3 工具指引，无 M1 旧措辞问题）；standard 用 v2。`buildSystemPrompt` 按 preset 声明的变体名分派。
+- minimal 用 v1（从 git 历史 `eb0ac6f` 恢复——它正好是 v2 减去四个 M3 工具指引，无 M1 旧措辞问题）；standard 用 v2。`buildSystemPrompt` 按 preset 声明的变体名分派。
 - 子 agent 提示词不变（跟随主形态的模型与 cwd）。
 
 ## 7. mini-eval 口径（DoD 3）
 
-- minimal preset 单批次跑 **T001–T005**，对比 M1 正式基线（commit `12930d5`，5/5，in=22749/out=4422/54 调用）。T006 是 M3 新增的探索型任务，M1 时代不存在——同口径对齐就不纳入（验证三律 2：比较的两边必须是同一任务集）。
+- minimal preset 单批次跑 **T001–T005**，对比 M1 正式基线（commit `ce64552`，5/5，in=22749/out=4422/54 调用）。T006 是 M3 新增的探索型任务，M1 时代不存在——同口径对齐就不纳入（验证三律 2：比较的两边必须是同一任务集）。
 - `scripts/run-eval.sh` 加 `MO_PRESET` 环境变量透传。standard preset 跑全量 6 任务作回归（对齐 M3 的 6/6）。
 
 - 影响：`src/preset/`（types / catalog / presets / assemble 四个新文件）、`src/cli.ts`（装配改造）、`src/args.ts`、`src/prompt.ts`（v1 恢复）、`src/render/types.ts`（新）、`src/core/types.ts` + `src/core/session.ts`（preset 字段加法）、`src/tools/agent.ts` 预期零改动；`examples/plugins/`、`docs/plugins.md`、`scripts/run-eval.sh`。

@@ -1,7 +1,7 @@
 # 对比报告：压缩策略 A/B：默认（AT=50k/KEEP=60k）vs 激进（AT=5k/KEEP=5k，fast 子集 14 任务）
 
-- A：20260827-141655-fast-default · 2026-08-27T14:23:49+08:00 · commit `6566bd1` · glm-5.3 · preset standard · --yes
-- B：20260827-145837-fast-compact5k-keep5k · 2026-08-27T15:05:37+08:00 · commit `6566bd1` · glm-5.3 · preset standard · --yes
+- A：20260827-141655-fast-default · 2026-08-27T14:23:49+08:00 · commit `5618cf2` · glm-5.3 · preset standard · --yes
+- B：20260827-145837-fast-compact5k-keep5k · 2026-08-27T15:05:37+08:00 · commit `5618cf2` · glm-5.3 · preset standard · --yes
 
 ## ⚠️ 口径告警
 - 被测代码有未提交改动：A.dirty=false B.dirty=true（commit 无法完整解释被测代码）

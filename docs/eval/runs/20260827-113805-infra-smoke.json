@@ -4,7 +4,7 @@
   "date": "2026-08-27T11:38:40+08:00",
   "label": "infra-smoke",
   "environment": {
-    "commit": "132c05e",
+    "commit": "0db853c",
     "branch": "feat/m6-evaluation-loop",
     "dirty": true,
     "node": "v22.23.2",

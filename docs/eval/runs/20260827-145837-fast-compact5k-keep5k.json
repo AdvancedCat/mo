@@ -4,7 +4,7 @@
   "date": "2026-08-27T15:05:37+08:00",
   "label": "fast-compact5k-keep5k",
   "environment": {
-    "commit": "6566bd1",
+    "commit": "5618cf2",
     "branch": "feat/m6-evaluation-loop",
     "dirty": true,
     "node": "v22.23.2",

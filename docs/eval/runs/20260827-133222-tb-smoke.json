@@ -4,7 +4,7 @@
   "date": "2026-08-27T13:32:57+08:00",
   "label": "tb-smoke",
   "environment": {
-    "commit": "4bb5bad",
+    "commit": "0c6de9c",
     "branch": "feat/m6-evaluation-loop",
     "dirty": false,
     "node": "v22.23.2",
