@@ -4,6 +4,7 @@
 - 主材料：`Anthropic/Claude Code 2.0.txt`（自标 Claude Code v2.0.0，2025-09-29，模型 claude-sonnet-4-5，1150 行，含 system prompt + 全部工具定义，下引 **[2.0:行号]**）
 - 对照材料：`Anthropic/Claude Code/Prompt.txt` + `Tools.json`（2025-08-19，claude-sonnet-4，下引 **[1.x]**）
 - 精读日期：2026-08-19。英文均为原文摘录（长段有截断）
+- **引用声明**：本笔记仅作研究与学习目的的摘录与转述；所引英文原文版权归 Anthropic 所有。材料来自第三方公开转载（来源见上），非官方发布，准确性以官方为准。
 
 ## 总览：提示词的结构
 

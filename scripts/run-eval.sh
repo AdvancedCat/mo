@@ -7,7 +7,7 @@
 #   MO_API_KEY=... MO_PRESET=minimal bash scripts/run-eval.sh T001-extract-shared-helper  # 指定任务（传完整目录名——zsh 下 glob 传参不展开，见 M5 run 记录）
 #
 # 产出：
-#   docs/eval/runs/<stamp>-<label>.json   结构化结果（compare-runs.mjs 的输入；traces 不进 git，路径记在 JSON 里）
+#   docs/eval/runs/<stamp>-<label>.json   结构化结果（compare-runs.mjs 的输入；traces 不进 git，路径以仓库相对路径记在 JSON——开源口径，不落本机绝对路径）
 #   控制台汇总表；失败任务保留 /tmp 现场（路径在 JSON 与汇总里）
 #
 # 任务元数据 task.json（M6，可选，缺省 fast/host）：
@@ -169,10 +169,10 @@ WALL=$(( $(date +%s) - RUN_START ))
 # ── run JSON 落盘（结构化事实源；runs/*.md 仍是人写结论）──
 RUN_JSON="$RUNS_DIR/${STAMP}${LABEL:+-$LABEL}.json"
 python3 - "$RESULTS_TSV" "$RUN_JSON" "$STAMP" "$TIER" "$LABEL" "$WALL" "$JOBS" \
-  "${MO_PRESET:-standard}" "${MO_MODEL:-glm-5.3}" <<'PY'
-import json, subprocess, sys, datetime
+  "${MO_PRESET:-standard}" "${MO_MODEL:-glm-5.3}" "$MO_ROOT" <<'PY'
+import json, os, subprocess, sys, datetime
 
-tsv_path, out_path, stamp, tier, label, wall, jobs, preset, model = sys.argv[1:10]
+tsv_path, out_path, stamp, tier, label, wall, jobs, preset, model, mo_root = sys.argv[1:11]
 env = {
     "commit": subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip(),
     "branch": subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True).stdout.strip(),
@@ -194,7 +194,7 @@ for line in open(tsv_path, encoding="utf-8"):
     tasks.append({
         "id": tid, "verdict": verdict, "elapsedSecs": int(elapsed),
         "metrics": metrics, "session": session,
-        "trace": trace, "workDir": keep or None,
+        "trace": os.path.relpath(trace, mo_root), "workDir": keep or None,
     })
     key = verdict.lower()
     totals[key if key in ("pass", "fail", "skip") else "fail"] += 1
