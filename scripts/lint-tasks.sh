@@ -76,7 +76,7 @@ PY
       else
         tail -5 "$w2/verify.log" 2>/dev/null | sed 's/^/      verify│ /' >&2
         tail -5 "$w2/apply.log" 2>/dev/null | sed 's/^/      apply│ /' >&2
-        problems="$problems 参考解未通过 verify（apply.sh 或验收过严，现场：$w2）; "
+        problems="$problems 参考解未通过 verify（apply.sh 或验收过严，现场：${w2}）; "
       fi
     fi
   fi

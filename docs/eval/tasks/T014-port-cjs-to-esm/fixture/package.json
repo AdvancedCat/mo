@@ -1,0 +1,6 @@
+{
+  "name": "units",
+  "version": "1.0.0",
+  "private": true,
+  "description": "单位换算小库（CommonJS——待移植为 ESM）"
+}
