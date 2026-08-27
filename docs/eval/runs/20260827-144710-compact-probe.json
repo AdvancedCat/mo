@@ -1,0 +1,52 @@
+{
+  "schema": "mo-eval-run/1",
+  "stamp": "20260827-144710",
+  "date": "2026-08-27T14:48:20+08:00",
+  "label": "compact-probe",
+  "environment": {
+    "commit": "a9b97d8",
+    "branch": "feat/m6-evaluation-loop",
+    "dirty": true,
+    "node": "v22.23.2",
+    "model": "glm-5.3",
+    "preset": "standard",
+    "flags": "--yes",
+    "tier": "full",
+    "jobs": 1
+  },
+  "totals": {
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "tokensIn": 18166,
+    "tokensOut": 2225,
+    "calls": 15,
+    "userDecisions": 0,
+    "compactions": 0,
+    "total": 1,
+    "wallSecs": 70
+  },
+  "tasks": [
+    {
+      "id": "T006-jitter-retry-backoff",
+      "verdict": "PASS",
+      "elapsedSecs": 69,
+      "metrics": {
+        "tokensIn": 18166,
+        "tokensOut": 2225,
+        "calls": 15,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 4988,
+        "assistantMsgs": 12
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-144710-T006-jitter-retry-backoff.jsonl",
+      "workDir": null
+    }
+  ]
+}

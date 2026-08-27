@@ -1,0 +1,325 @@
+{
+  "schema": "mo-eval-run/1",
+  "stamp": "20260827-145837",
+  "date": "2026-08-27T15:05:37+08:00",
+  "label": "fast-compact5k-keep5k",
+  "environment": {
+    "commit": "a9b97d8",
+    "branch": "feat/m6-evaluation-loop",
+    "dirty": true,
+    "node": "v22.23.2",
+    "model": "glm-5.3",
+    "preset": "standard",
+    "flags": "--yes",
+    "tier": "fast",
+    "jobs": 3
+  },
+  "totals": {
+    "pass": 14,
+    "fail": 0,
+    "skip": 0,
+    "tokensIn": 183231,
+    "tokensOut": 36182,
+    "calls": 166,
+    "userDecisions": 0,
+    "compactions": 6,
+    "total": 14,
+    "wallSecs": 418
+  },
+  "tasks": [
+    {
+      "id": "T002-fix-cross-file-contract",
+      "verdict": "PASS",
+      "elapsedSecs": 22,
+      "metrics": {
+        "tokensIn": 5882,
+        "tokensOut": 593,
+        "calls": 6,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 3978,
+        "assistantMsgs": 5
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T002-fix-cross-file-contract.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T001-extract-shared-helper",
+      "verdict": "PASS",
+      "elapsedSecs": 33,
+      "metrics": {
+        "tokensIn": 6272,
+        "tokensOut": 1007,
+        "calls": 9,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 2645,
+        "assistantMsgs": 6
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T001-extract-shared-helper.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T003-add-unique-slug",
+      "verdict": "PASS",
+      "elapsedSecs": 39,
+      "metrics": {
+        "tokensIn": 10127,
+        "tokensOut": 947,
+        "calls": 10,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 4274,
+        "assistantMsgs": 10
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T003-add-unique-slug.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T004-locate-header-logic",
+      "verdict": "PASS",
+      "elapsedSecs": 27,
+      "metrics": {
+        "tokensIn": 3755,
+        "tokensOut": 837,
+        "calls": 5,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 1622,
+        "assistantMsgs": 5
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T004-locate-header-logic.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T007-migrate-config-to-env",
+      "verdict": "PASS",
+      "elapsedSecs": 64,
+      "metrics": {
+        "tokensIn": 10446,
+        "tokensOut": 2347,
+        "calls": 15,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 2639,
+        "assistantMsgs": 13
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T007-migrate-config-to-env.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T005-typecheck-zero",
+      "verdict": "PASS",
+      "elapsedSecs": 87,
+      "metrics": {
+        "tokensIn": 11684,
+        "tokensOut": 4013,
+        "calls": 15,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 8625,
+        "assistantMsgs": 7
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T005-typecheck-zero.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T008-implement-stats-module",
+      "verdict": "PASS",
+      "elapsedSecs": 73,
+      "metrics": {
+        "tokensIn": 8249,
+        "tokensOut": 4537,
+        "calls": 8,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 4145,
+        "assistantMsgs": 7
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T008-implement-stats-module.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T009-extract-cli-subcommands",
+      "verdict": "PASS",
+      "elapsedSecs": 90,
+      "metrics": {
+        "tokensIn": 19032,
+        "tokensOut": 2912,
+        "calls": 21,
+        "userDecisions": 0,
+        "compactions": 1,
+        "ctxPeak": 6371,
+        "assistantMsgs": 10
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T009-extract-cli-subcommands.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T010-fix-pagination-window",
+      "verdict": "PASS",
+      "elapsedSecs": 30,
+      "metrics": {
+        "tokensIn": 2726,
+        "tokensOut": 657,
+        "calls": 6,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 1165,
+        "assistantMsgs": 5
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T010-fix-pagination-window.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T012-find-dead-exports",
+      "verdict": "PASS",
+      "elapsedSecs": 38,
+      "metrics": {
+        "tokensIn": 6332,
+        "tokensOut": 1603,
+        "calls": 12,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 2658,
+        "assistantMsgs": 8
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T012-find-dead-exports.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T011-add-cache-invalidation",
+      "verdict": "PASS",
+      "elapsedSecs": 57,
+      "metrics": {
+        "tokensIn": 10076,
+        "tokensOut": 1666,
+        "calls": 8,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 3454,
+        "assistantMsgs": 7
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T011-add-cache-invalidation.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T017-add-validation-layer",
+      "verdict": "PASS",
+      "elapsedSecs": 58,
+      "metrics": {
+        "tokensIn": 15608,
+        "tokensOut": 2251,
+        "calls": 11,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 6081,
+        "assistantMsgs": 9
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T017-add-validation-layer.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T006-jitter-retry-backoff",
+      "verdict": "PASS",
+      "elapsedSecs": 368,
+      "metrics": {
+        "tokensIn": 54342,
+        "tokensOut": 6417,
+        "calls": 27,
+        "userDecisions": 0,
+        "compactions": 4,
+        "ctxPeak": 5348,
+        "assistantMsgs": 21
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T006-jitter-retry-backoff.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T018-add-event-probes",
+      "verdict": "PASS",
+      "elapsedSecs": 147,
+      "metrics": {
+        "tokensIn": 18700,
+        "tokensOut": 6395,
+        "calls": 13,
+        "userDecisions": 0,
+        "compactions": 1,
+        "ctxPeak": 6369,
+        "assistantMsgs": 10
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-145837-T018-add-event-probes.jsonl",
+      "workDir": null
+    }
+  ]
+}

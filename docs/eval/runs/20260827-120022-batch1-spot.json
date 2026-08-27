@@ -1,0 +1,73 @@
+{
+  "schema": "mo-eval-run/1",
+  "stamp": "20260827-120022",
+  "date": "2026-08-27T12:03:07+08:00",
+  "label": "batch1-spot",
+  "environment": {
+    "commit": "1b6bdf4",
+    "branch": "feat/m6-evaluation-loop",
+    "dirty": true,
+    "node": "v22.23.2",
+    "model": "glm-5.3",
+    "preset": "standard",
+    "flags": "--yes",
+    "tier": "full",
+    "jobs": 1
+  },
+  "totals": {
+    "pass": 2,
+    "fail": 0,
+    "skip": 0,
+    "tokensIn": 13120,
+    "tokensOut": 7608,
+    "calls": 32,
+    "userDecisions": 0,
+    "compactions": 0,
+    "total": 2,
+    "wallSecs": 165
+  },
+  "tasks": [
+    {
+      "id": "T008-implement-stats-module",
+      "verdict": "PASS",
+      "elapsedSecs": 71,
+      "metrics": {
+        "tokensIn": 6953,
+        "tokensOut": 3890,
+        "calls": 8,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 3345,
+        "assistantMsgs": 7
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-120022-T008-implement-stats-module.jsonl",
+      "workDir": null
+    },
+    {
+      "id": "T009-extract-cli-subcommands",
+      "verdict": "PASS",
+      "elapsedSecs": 93,
+      "metrics": {
+        "tokensIn": 6167,
+        "tokensOut": 3718,
+        "calls": 24,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 1060,
+        "assistantMsgs": 15
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-120022-T009-extract-cli-subcommands.jsonl",
+      "workDir": null
+    }
+  ]
+}
