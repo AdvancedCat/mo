@@ -1,0 +1,52 @@
+{
+  "schema": "mo-eval-run/1",
+  "stamp": "20260827-133222",
+  "date": "2026-08-27T13:32:57+08:00",
+  "label": "tb-smoke",
+  "environment": {
+    "commit": "b690fcb",
+    "branch": "feat/m6-evaluation-loop",
+    "dirty": false,
+    "node": "v22.23.2",
+    "model": "glm-5.3",
+    "preset": "standard",
+    "flags": "--yes",
+    "tier": "full",
+    "jobs": 1
+  },
+  "totals": {
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "tokensIn": 3043,
+    "tokensOut": 405,
+    "calls": 4,
+    "userDecisions": 0,
+    "compactions": 0,
+    "total": 1,
+    "wallSecs": 35
+  },
+  "tasks": [
+    {
+      "id": "TB002-multistep-definite-integral",
+      "verdict": "PASS",
+      "elapsedSecs": 32,
+      "metrics": {
+        "tokensIn": 3043,
+        "tokensOut": 405,
+        "calls": 4,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 2917,
+        "assistantMsgs": 5
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260827-133222-TB002-multistep-definite-integral.jsonl",
+      "workDir": null
+    }
+  ]
+}
