@@ -21,7 +21,7 @@ TASKS_ROOT="$MO_ROOT/docs/eval/tasks"
 if [ $# -gt 0 ]; then
   DIRS=(); for arg in "$@"; do DIRS+=("$TASKS_ROOT/$arg"); done
 else
-  DIRS=("$TASKS_ROOT"/T*/ "$TASKS_ROOT"/TB*/)
+  DIRS=("$TASKS_ROOT"/T*/)   # T*/ 已覆盖 TB*/（TB 也是 T 开头），无需再列一遍
 fi
 
 PASS=0; FAIL=0
@@ -49,10 +49,31 @@ PY
   runner="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("runner","host"))' "$d/task.json" 2>/dev/null || echo host)"
 
   if [ "$runner" = "docker" ]; then
-    # docker 任务的两端验证随容器 smoke（run-eval-docker.sh）走，这里只查元数据与结构
+    # docker 任务：结构与上游文件齐全性 + 容器内两端验收（run-eval-docker.sh verify；build+verify 较慢）
     [ -f "$d/task.md" ] || problems="$problems 缺 task.md; "
-    [ -f "$d/verify.sh" ] || problems="$problems 缺 verify.sh; "
-    [ -f "$d/solution/apply.sh" ] || problems="$problems 缺 solution/apply.sh; "
+    [ -f "$d/docker/Dockerfile" ] || problems="$problems 缺 docker/Dockerfile; "
+    [ -f "$d/docker/run-tests.sh" ] || problems="$problems 缺 docker/run-tests.sh; "
+    [ -d "$d/docker/tests" ] || problems="$problems 缺 docker/tests/; "
+    [ -f "$d/docker/solution.sh" ] || problems="$problems 缺 docker/solution.sh（上游参考解）; "
+    if [ -z "$problems" ]; then
+      dlog="$(mktemp -t mo-lint-docker)"
+      # 空解必须 FAIL（防恒真）
+      if bash "$MO_ROOT/scripts/run-eval-docker.sh" verify "$d" >"$dlog" 2>&1; then
+        problems="$problems 空解竟然 PASS（verify 疑似恒真）; "
+        tail -5 "$dlog" | sed 's/^/      docker│ /' >&2
+      fi
+      # 参考解必须 PASS（防验收过严 / 镜像环境损坏）
+      if [ -z "$problems" ]; then
+        if ! bash "$MO_ROOT/scripts/run-eval-docker.sh" verify "$d" --with-solution >"$dlog" 2>&1; then
+          problems="$problems 参考解未通过 verify（镜像环境或验收问题，日志：${dlog}）; "
+          tail -5 "$dlog" | sed 's/^/      docker│ /' >&2
+        else
+          rm -f "$dlog"
+        fi
+      else
+        rm -f "$dlog"
+      fi
+    fi
   else
     [ -f "$d/task.md" ] || problems="$problems 缺 task.md; "
     [ -d "$d/fixture" ] || problems="$problems 缺 fixture/; "

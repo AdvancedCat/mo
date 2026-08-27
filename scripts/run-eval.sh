@@ -58,7 +58,7 @@ if [ "${#POS[@]}" -gt 0 ]; then
     TASK_DIRS+=("$TASKS_ROOT/$arg")
   done
 else
-  for d in "$TASKS_ROOT"/T*/ "$TASKS_ROOT"/TB*/; do
+  for d in "$TASKS_ROOT"/T*/; do   # T*/ 已覆盖 TB*/（TB 也是 T 开头）
     [ -d "$d" ] || continue
     runner="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("runner","host"))' "$d/task.json" 2>/dev/null || echo host)"
     [ "$TIER" = "full" ] && { TASK_DIRS+=("$d"); continue; }
@@ -89,8 +89,12 @@ run_one_task() {
 
   if [ "$runner" = "docker" ]; then
     if [ -f "$MO_ROOT/scripts/run-eval-docker.sh" ]; then
-      # docker 任务：容器内跑 mo（源码与 traces 挂载进 mo-eval-base 派生镜像），verify 同容器内执行
-      ( bash "$MO_ROOT/scripts/run-eval-docker.sh" "$task_dir" "$trace" "$timeout" ) >"$work/mo-run.log" 2>&1
+      # docker 任务：容器内跑 mo + verify；脚本退出码写入 verify.exit（verdict 判定读它）
+      if bash "$MO_ROOT/scripts/run-eval-docker.sh" full "$task_dir" "$trace" "$timeout" >"$work/mo-run.log" 2>&1; then
+        echo 0 >"$work/verify.exit"
+      else
+        echo 1 >"$work/verify.exit"
+      fi
     else
       echo "run-eval-docker.sh 未接入（M6 ③），跳过 $task_id" >"$work/mo-run.log"
     fi
