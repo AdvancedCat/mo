@@ -60,7 +60,6 @@ if [ "${#POS[@]}" -gt 0 ]; then
 else
   for d in "$TASKS_ROOT"/T*/; do   # T*/ 已覆盖 TB*/（TB 也是 T 开头）
     [ -d "$d" ] || continue
-    runner="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("runner","host"))' "$d/task.json" 2>/dev/null || echo host)"
     [ "$TIER" = "full" ] && { TASK_DIRS+=("$d"); continue; }
     tier="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("tier","fast"))' "$d/task.json" 2>/dev/null || echo fast)"
     [ "$tier" = "fast" ] && TASK_DIRS+=("$d")
@@ -115,6 +114,12 @@ run_one_task() {
     { kill "$watchdog" 2>/dev/null && wait "$watchdog" 2>/dev/null; }
   fi
   elapsed=$(( $(date +%s) - start ))
+
+  # 验收器必须用任务目录的洁净副本执行：verify.sh 位于 agent 可写的工作区内，
+  # 会话期间被改写（有意绕过或幻觉性破坏）不应影响验收——与 lint 两端验收的语义对齐
+  if [ "$runner" != "docker" ]; then
+    cp "$task_dir/verify.sh" "$work/verify.sh"
+  fi
 
   if [ "$runner" = "docker" ]; then
     if [ ! -f "$MO_ROOT/scripts/run-eval-docker.sh" ]; then

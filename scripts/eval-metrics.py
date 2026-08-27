@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""trace JSONL → 指标 JSON（M6 单一提取实现：runner / lint / compare 共用，验证三律 3）。
+"""trace JSONL → 指标 JSON（M6 单一提取实现：trace→指标的解析入口只此一份——runner 提取后落 run JSON，compare 从 run JSON 消费；验证三律 3）。
 
 用法：python3 scripts/eval-metrics.py <trace.jsonl>   → 输出一行 JSON {"metrics":{...},"session":{...}}
 

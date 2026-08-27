@@ -46,13 +46,18 @@ if (ea.commit !== eb.commit) warns.push(`commit 不同：A=${ea.commit} vs B=${e
 if (ea.dirty || eb.dirty) warns.push(`被测代码有未提交改动：A.dirty=${!!ea.dirty} B.dirty=${!!eb.dirty}（commit 无法完整解释被测代码）`);
 
 // 任务集交集 + session 口径自检
+const verdict = (t) => t.verdict;
 const byId = (r) => new Map(r.tasks.map((t) => [t.id, t]));
 const ma = byId(A);
 const mb = byId(B);
 const onlyA = [...ma.keys()].filter((id) => !mb.has(id));
 const onlyB = [...mb.keys()].filter((id) => !ma.has(id));
-const ids = [...ma.keys()].filter((id) => mb.has(id));
-if (onlyA.length || onlyB.length) warns.push(`任务集不一致，只比交集 ${ids.length} 个（A 独有：${onlyA.join(" ") || "无"}；B 独有：${onlyB.join(" ") || "无"}）`);
+const idsAll = [...ma.keys()].filter((id) => mb.has(id));
+// SKIP（任一侧）是环境性跳过而非被测结果（如 docker 任务未接入）：不计入通过率与指标汇总，per-task 表仍可见
+const skipIds = idsAll.filter((id) => verdict(ma.get(id)) === "SKIP" || verdict(mb.get(id)) === "SKIP");
+const ids = idsAll.filter((id) => !skipIds.includes(id));
+if (onlyA.length || onlyB.length) warns.push(`任务集不一致，只比交集 ${idsAll.length} 个（A 独有：${onlyA.join(" ") || "无"}；B 独有：${onlyB.join(" ") || "无"}）`);
+if (skipIds.length) warns.push(`SKIP 不计入汇总（环境性跳过）：${skipIds.join(" ")}`);
 for (const id of ids) {
   const sa = ma.get(id).session ?? {};
   const sb = mb.get(id).session ?? {};
@@ -61,16 +66,13 @@ for (const id of ids) {
 }
 
 // ── 汇总 ──
-const verdict = (t) => t.verdict;
 const passOf = (tasks) => tasks.filter((t) => verdict(t) === "PASS").length;
 const sum = (tasks, path) => tasks.reduce((acc, t) => acc + (path(t) ?? 0), 0);
 const sharedA = ids.map((id) => ma.get(id));
 const sharedB = ids.map((id) => mb.get(id));
 const passA = passOf(sharedA);
 const passB = passOf(sharedB);
-const skipped = (tasks) => tasks.filter((t) => verdict(t) === "SKIP").length;
 const avg = (tasks, f) => (tasks.length ? Math.round(tasks.reduce((a, t) => a + (f(t) ?? 0), 0) / tasks.length) : 0);
-
 const D = (a, b) => {
   const d = b - a;
   return `${d >= 0 ? "+" : ""}${d}`;
@@ -128,7 +130,7 @@ L.push("## per-task");
 L.push("");
 L.push("| 任务 | A | B | Δ耗时 | Δin | Δout | Δ峰值 | B trace |");
 L.push("|---|---|---|---|---|---|---|---|");
-for (const id of ids) {
+for (const id of idsAll) {
   const ta = ma.get(id);
   const tb = mb.get(id);
   L.push(`| ${id} | ${verdict(ta)} | ${verdict(tb)} | ${D(fElapsed(ta), fElapsed(tb))}s | ${D(fIn(ta) ?? 0, fIn(tb) ?? 0)} | ${D(fOut(ta) ?? 0, fOut(tb) ?? 0)} | ${D(fPeak(ta) ?? 0, fPeak(tb) ?? 0)} | \`${tb.trace ?? ""}\` |`);
