@@ -26,7 +26,7 @@
 
 ## 容器代码的去留
 
-**保留入库**：`scripts/run-eval-docker.sh`（full/verify 两模式）、`scripts/docker/mo-eval-base.Dockerfile`、lint 与 runner 的 docker 分支、task.json 的 `runner: docker` 语义。逻辑完整，环境允许时（公司网/代理/镜像直通）把任务 task.json 改回 docker + vendor 上游 docker/ 目录即可启用——三次法则：第一次写死，第二次抽接口。
+**保留入库**：`scripts/run-eval-docker.sh`（full/verify 两模式）、`scripts/docker/mo-eval-base.Dockerfile`、lint 与 runner 的 docker 分支、task.json 的 `runner: docker` 语义。逻辑完整，环境允许时（代理/镜像直通）把任务 task.json 改回 docker + vendor 上游 docker/ 目录即可启用——三次法则：第一次写死，第二次抽接口。
 
 ## 抗污染口径（重申）
 

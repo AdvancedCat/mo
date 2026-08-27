@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "license": "MIT",
   "description": "学习型 CodeAgent——目标是摸透 agent harness 的工程实践（见 docs/）",
   "engines": {
     "node": ">=22"

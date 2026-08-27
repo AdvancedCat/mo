@@ -8,8 +8,9 @@ traces/
 # ZCode 客户端的本地会话状态（plan 文件等）
 .zcode/
 
-# 模型 API 凭证
+# 模型 API 凭证（.env.example 是模板，随仓库分发）
 .env
 .env.*
+!.env.example
 
 .DS_Store
