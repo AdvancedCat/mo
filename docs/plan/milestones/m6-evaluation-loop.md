@@ -1,6 +1,6 @@
 # M6 — 评估闭环
 
-- 状态：未开始
+- 状态：进行中（2026-08-27 开工，kickoff 决策见 [2026-08-27-m6-kickoff-decisions](../../decisions/2026-08-27-m6-kickoff-decisions.md)）
 - 预估周期：持续（正式化约 1 周）
 - 前置依赖：M1 起 mini-eval 已在运转
 

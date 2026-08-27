@@ -22,6 +22,7 @@ ADR 的低门槛版：不够格进 ADR 的一般性结论（特性设计、技�
 
 | 日期 | 结论 | 影响 |
 |---|---|---|
+| 2026-08-27 | [M6 开工决策：任务集结构（单目录只增不换 + task.json 分层）、TB 薄适配 vendor、runner JSON 落盘 + 指标单一实现、两端验收 lint](2026-08-27-m6-kickoff-decisions.md) | scripts/ 三脚本、docs/eval/（tasks ~+20、runs JSON）、src 零改动 |
 | 2026-08-26 | [M5 评审轮采纳：白名单写通道收紧、赋值前缀 deny、敏感读降 ask、basename 归一（终审 4 修 4 记录）](2026-08-26-m5-review-adoption.md) | rules/policy/seatbelt + 10 测试；ADR-0008 转 Accepted；M5 spec 数字修正 |
 | 2026-08-26 | [M5 开工决策：两轴正交、verdict 三态、模式矩阵与 Seatbelt 形态](2026-08-26-m5-kickoff-decisions.md) | ADR-0008、M5 spec、src/permissions/ 等（见文末影响清单） |
 | 2026-08-20 | [M1 第二轮评审采纳：全管线取消语义、maxTokens 穿透、EOF 挂起提问修复；M2/M4 spec 修订](2026-08-20-m1-round2-review-adoption.md) | loop / anthropic / render / cli + 8 测试；M2、M4 spec |
