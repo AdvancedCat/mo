@@ -31,7 +31,7 @@
 | [M3](milestones/m3-capability-expansion.md) | 能力扩展 | 陌生仓库完成探索型任务；上下文增长可控 | 2–3 周 | ✅ 已完成 |
 | [M4](milestones/m4-pluginization.md) | 插件化 | 不改核心代码，纯配置切出 minimal/standard preset | ~2 周 | ✅ 已完成 |
 | [M5](milestones/m5-sandbox-and-permissions.md) | 沙箱与权限 | 危险命令被拦截且有审计记录 | 1–2 周 | ✅ 已完成 |
-| [M6](milestones/m6-evaluation-loop.md) | 评估闭环 | 能产出"改动 → 通过率"影响报告 | 持续 | ✅ 已完成（待评审合并） |
+| [M6](milestones/m6-evaluation-loop.md) | 评估闭环 | 能产出"改动 → 通过率"影响报告 | 持续 | ✅ 已完成 |
 
 spec 细则见 `milestones/` 下各文件（每个都含显式 Not-in-scope）。
 

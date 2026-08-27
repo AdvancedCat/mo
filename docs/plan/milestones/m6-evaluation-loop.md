@@ -1,6 +1,6 @@
 # M6 — 评估闭环
 
-- 状态：已完成（2026-08-27 开发完毕于 `feat/m6-evaluation-loop`，待评审合并）
+- 状态：已完成（终审通过，随本轮合入 main；tag m6-evaluation-loop）
 - 预估周期：持续（正式化约 1 周）
 - 前置依赖：M1 起 mini-eval 已在运转
 - 开工决策：[2026-08-27-m6-kickoff-decisions](../../decisions/2026-08-27-m6-kickoff-decisions.md)；TB 接入形态变更：[2026-08-27-m6-tb-host-adaptation](../../decisions/2026-08-27-m6-tb-host-adaptation.md)
