@@ -3,7 +3,7 @@
 - 被测代码：分支 `feat/m4-pluginization` commit `b258994`+`98c9363`（preset 机制 + 示例插件），glm-5.3，`--yes`，单批次连续执行
 - 目的（M4 DoD 3 + 回归）：**minimal preset 重跑 M1 任务集（T001–T005），通过率须与 M1 正式基线一致**；standard 全量回归对齐 M3 的 6/6。T006 是 M3 新增任务，不在 M1 口径内（同口径对齐：比较两边是同一任务集）。
 
-## minimal preset（T001–T005，对齐 M1 基线 commit 8b1578f）
+## minimal preset（T001–T005，对齐 M1 基线 commit 12930d5）
 
 **结果：5/5 通过**（M1 基线 5/5 ✅ 无行为回归），0 干预。形态真实生效已验证：session/start 落快照 `{name: minimal, tools: [bash, str_replace_editor], subagentTools: []}`，模型全程只调用 bash / str_replace_editor。
 

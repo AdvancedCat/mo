@@ -1,7 +1,7 @@
 # 对比报告：T013 验收器修正（字面模板 → 语义断言）
 
-- A：20260827-134232-m6-baseline · 2026-08-27T13:54:32+08:00 · commit `b690fcb` · glm-5.3 · preset standard · --yes
-- B：20260827-140549-t013-verify-fix · 2026-08-27T14:07:26+08:00 · commit `b690fcb` · glm-5.3 · preset standard · --yes
+- A：20260827-134232-m6-baseline · 2026-08-27T13:54:32+08:00 · commit `4bb5bad` · glm-5.3 · preset standard · --yes
+- B：20260827-140549-t013-verify-fix · 2026-08-27T14:07:26+08:00 · commit `4bb5bad` · glm-5.3 · preset standard · --yes
 
 ## ⚠️ 口径告警
 - 被测代码有未提交改动：A.dirty=true B.dirty=true（commit 无法完整解释被测代码）

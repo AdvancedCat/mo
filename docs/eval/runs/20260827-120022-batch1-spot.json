@@ -4,7 +4,7 @@
   "date": "2026-08-27T12:03:07+08:00",
   "label": "batch1-spot",
   "environment": {
-    "commit": "1b6bdf4",
+    "commit": "a80a2a7",
     "branch": "feat/m6-evaluation-loop",
     "dirty": true,
     "node": "v22.23.2",

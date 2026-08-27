@@ -31,7 +31,7 @@
 
 ## DoD
 
-1. ✅ 在一个真实仓库（非 toy 仓库）完成一个**跨多文件**的修改任务，全程人工监督不超过 3 次干预——mo 在自身仓库完成 args.ts 抽取重构（3 文件、11 测试、tsc+vitest 绿），**0 次干预**（commit 78a75fb，trace `traces/dod-20260819.jsonl`）
+1. ✅ 在一个真实仓库（非 toy 仓库）完成一个**跨多文件**的修改任务，全程人工监督不超过 3 次干预——mo 在自身仓库完成 args.ts 抽取重构（3 文件、11 测试、tsc+vitest 绿），**0 次干预**（commit f29eab1，trace `traces/dod-20260819.jsonl`）
 2. ✅ 全程 trace 落盘，事后能逐事件回看——seq 单调、tool_call 全配对、权限决策全留痕（回放脚本验证）
 3. ✅ mini-eval 5 任务有通过率数字——**5/5 基线**（glm-5.3，--yes，token/耗时/调用数见 runs 记录）
 4. ✅ loop 独立成文件，不 import 任何工具 / provider / 渲染的实现细节；**165 行 < 300 警示线**

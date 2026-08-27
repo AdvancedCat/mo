@@ -4,7 +4,7 @@
   "date": "2026-08-27T14:07:26+08:00",
   "label": "t013-verify-fix",
   "environment": {
-    "commit": "b690fcb",
+    "commit": "4bb5bad",
     "branch": "feat/m6-evaluation-loop",
     "dirty": true,
     "node": "v22.23.2",

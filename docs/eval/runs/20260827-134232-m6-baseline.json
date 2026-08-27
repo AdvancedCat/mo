@@ -4,7 +4,7 @@
   "date": "2026-08-27T13:54:32+08:00",
   "label": "m6-baseline",
   "environment": {
-    "commit": "b690fcb",
+    "commit": "4bb5bad",
     "branch": "feat/m6-evaluation-loop",
     "dirty": true,
     "node": "v22.23.2",

@@ -4,7 +4,7 @@
   "date": "2026-08-27T16:06:29+08:00",
   "label": "review-fix-smoke",
   "environment": {
-    "commit": "6281bd7",
+    "commit": "1677fa6",
     "branch": "feat/m6-evaluation-loop",
     "dirty": true,
     "node": "v22.23.2",

@@ -24,7 +24,7 @@ export function buildSystemPrompt(cwd: string, model: string, variant: PromptVar
   return v2(cwd, model, gitBlock);
 }
 
-/** v1（minimal preset）：M1 原文恢复（git af72d93）——正文与 v2 共享的部分在 v2 内维护 */
+/** v1（minimal preset）：M1 原文恢复（git 162f068）——正文与 v2 共享的部分在 v2 内维护 */
 function v1(cwd: string, model: string, gitBlock: string): string {
   return `You are mo, a coding agent that works in a real repository. You accomplish tasks by viewing, editing and running code with your tools, then verifying your changes.
 
