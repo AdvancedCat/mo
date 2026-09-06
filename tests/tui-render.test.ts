@@ -1,17 +1,71 @@
 /** M7 P2：pi-tui 历史流 / 状态栏 / 权限确认组件的纯渲染回归。 */
-import { describe, expect, it } from "vitest";
-import { CURSOR_MARKER, visibleWidth } from "@earendil-works/pi-tui";
+import { describe, expect, it, vi } from "vitest";
+import { CURSOR_MARKER, Editor, TuiMainScreen, visibleWidth, type Terminal } from "@earendil-works/pi-tui";
 import type { EventEnvelope, StreamChunk } from "../src/core/types.ts";
 import { buildViewModel, type ViewModel } from "../src/render/view-model.ts";
 import {
   HistoryStreamComponent,
   PermissionConfirmationComponent,
   ToolResultOverlayComponent,
+  SharedTerminal,
   StatusBarComponent,
+  TuiRenderer,
 } from "../src/render/tui.ts";
 
 function event(type: string, data: unknown, seq: number): EventEnvelope {
   return { type, seq, time: `2026-09-06T00:00:${String(seq).padStart(2, "0")}Z`, data };
+}
+
+class FakeTerminal implements Terminal {
+  columns = 100;
+  rows = 20;
+  started = false;
+  stopped = false;
+  startCount = 0;
+  writes: string[] = [];
+  private onInput?: (data: string) => void;
+  private onResize?: () => void;
+
+  start(onInput: (data: string) => void, onResize: () => void): void {
+    this.onInput = onInput;
+    this.onResize = onResize;
+    this.started = true;
+    this.stopped = false;
+    this.startCount += 1;
+  }
+
+  stop(): void {
+    delete this.onInput;
+    delete this.onResize;
+    this.stopped = true;
+  }
+
+  async drainInput(): Promise<void> {}
+
+  write(data: string): void {
+    this.writes.push(data);
+  }
+
+  input(data: string): void {
+    this.onInput?.(data);
+  }
+
+  resize(): void {
+    this.onResize?.();
+  }
+
+  get kittyProtocolActive(): boolean {
+    return false;
+  }
+
+  moveBy(): void {}
+  hideCursor(): void {}
+  showCursor(): void {}
+  clearLine(): void {}
+  clearFromCursor(): void {}
+  clearScreen(): void {}
+  setTitle(): void {}
+  setProgress(): void {}
 }
 
 function chunk(seq: number, data: StreamChunk): EventEnvelope {
@@ -130,5 +184,61 @@ describe("PermissionConfirmationComponent", () => {
     confirmation.handleInput("\r");
     await expect(deny).resolves.toBe(false);
     expect(confirmation.render(40)).toEqual([]);
+  });
+});
+
+
+describe("TuiRenderer 工具全文查看器", () => {
+  it("全文只写入临时 alternate screen，退出后恢复行内主屏", async () => {
+    const terminal = new FakeTerminal();
+    const sharedTerminal = new SharedTerminal(terminal);
+    const tui = new TuiMainScreen(sharedTerminal);
+    const editor = new Editor(tui, {
+      borderColor: (text) => text,
+      selectList: {
+        selectedPrefix: (text) => text,
+        selectedText: (text) => text,
+        description: (text) => text,
+        scrollInfo: (text) => text,
+        noMatch: (text) => text,
+      },
+    });
+    const renderer = new TuiRenderer({ tui, editor });
+    const result = Array.from({ length: 20 }, (_, index) => `FULL_UNIQUE_LINE_${index + 1}`).join("\n");
+    renderer.configure({ model: "test-model", presetName: "standard", traceFile: "/tmp/mo/trace.jsonl" });
+    renderer.prime(buildViewModel([
+      event("user/message", { message: { role: "user", content: "查看工具结果" } }, 1),
+      event("tool/result", {
+        callId: "call-full",
+        toolName: "bash",
+        content: result,
+        isError: false,
+        durationMs: 12,
+        origin: "executed",
+      }, 2),
+    ]));
+    renderer.start();
+    await vi.waitFor(() => expect(terminal.writes.join("")).toContain("mo 已启动"));
+    expect(terminal.startCount).toBe(1);
+
+    renderer.toggleToolResult();
+    await vi.waitFor(() => expect(terminal.writes.join("")).toContain("FULL_UNIQUE_LINE_17"));
+    const openedRaw = terminal.writes.join("");
+    const enterAlt = openedRaw.indexOf("\x1b[?1049h");
+    const fullText = openedRaw.indexOf("FULL_UNIQUE_LINE_17");
+    expect(enterAlt).toBeGreaterThanOrEqual(0);
+    expect(openedRaw.slice(0, enterAlt)).not.toContain("FULL_UNIQUE_LINE_17");
+    expect(fullText).toBeGreaterThan(enterAlt);
+
+    terminal.input("\x1b");
+    await vi.waitFor(() => expect(renderer.toolResultActive).toBe(false));
+    const closedRaw = terminal.writes.join("");
+    const exitAlt = closedRaw.indexOf("\x1b[?1049l", enterAlt);
+    expect(exitAlt).toBeGreaterThan(fullText);
+    expect(closedRaw.slice(exitAlt)).not.toContain("FULL_UNIQUE_LINE_17");
+    expect(terminal.startCount).toBe(1);
+    renderer.stop();
+    expect(terminal.stopped).toBe(true);
+    expect(terminal.startCount).toBe(1);
   });
 });

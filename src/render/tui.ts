@@ -10,9 +10,10 @@ import {
   matchesKey,
   truncateToWidth,
   wrapTextWithAnsi,
+  TuiAltScreen,
   type Component,
   type Focusable,
-  type OverlayHandle,
+  type Terminal,
   type TUI,
 } from "@earendil-works/pi-tui";
 import type { AskFn } from "../permissions/gate.ts";
@@ -25,6 +26,98 @@ export interface TuiStartupView {
   presetName: string;
   traceFile: string;
   resumeBanner?: string;
+}
+
+/**
+ * 多个 TUI 共享同一个底层终端时，只允许底层终端启动 / 停止一次。
+ * 主屏与临时备用屏切换时仅移交 input / resize 回调，避免重复键盘协议握手。
+ */
+export class SharedTerminal implements Terminal {
+  private onInput?: ((data: string) => void) | undefined;
+  private onResize?: (() => void) | undefined;
+  private processStarted = false;
+  private handoffCount = 0;
+
+  constructor(private readonly terminal: Terminal) {}
+
+  beginHandoff(): void {
+    this.handoffCount += 1;
+  }
+
+  endHandoff(): void {
+    this.handoffCount = Math.max(0, this.handoffCount - 1);
+  }
+
+  start(onInput: (data: string) => void, onResize: () => void): void {
+    this.onInput = onInput;
+    this.onResize = onResize;
+    if (this.processStarted) return;
+    this.terminal.start(
+      (data) => this.onInput?.(data),
+      () => this.onResize?.(),
+    );
+    this.processStarted = true;
+  }
+
+  stop(): void {
+    this.onInput = undefined;
+    this.onResize = undefined;
+    if (this.handoffCount > 0) return;
+    this.terminal.stop();
+    this.processStarted = false;
+  }
+
+  async drainInput(maxMs?: number, idleMs?: number): Promise<void> {
+    await this.terminal.drainInput(maxMs, idleMs);
+  }
+
+  write(data: string): void {
+    this.terminal.write(data);
+  }
+
+  get columns(): number {
+    return this.terminal.columns;
+  }
+
+  get rows(): number {
+    return this.terminal.rows;
+  }
+
+  get kittyProtocolActive(): boolean {
+    return this.terminal.kittyProtocolActive;
+  }
+
+  moveBy(lines: number): void {
+    this.terminal.moveBy(lines);
+  }
+
+  hideCursor(): void {
+    this.terminal.hideCursor();
+  }
+
+  showCursor(): void {
+    this.terminal.showCursor();
+  }
+
+  clearLine(): void {
+    this.terminal.clearLine();
+  }
+
+  clearFromCursor(): void {
+    this.terminal.clearFromCursor();
+  }
+
+  clearScreen(): void {
+    this.terminal.clearScreen();
+  }
+
+  setTitle(title: string): void {
+    this.terminal.setTitle(title);
+  }
+
+  setProgress(active: boolean): void {
+    this.terminal.setProgress(active);
+  }
 }
 
 /** 历史流组件：只追加内容，避免修改已进入原生 scrollback 的旧行。 */
@@ -251,7 +344,7 @@ export class PermissionConfirmationComponent implements Component, Focusable {
   }
 }
 
-/** 工具结果全文浮层：只叠在当前 viewport 上，关闭后不追加/改写任何历史行。 */
+/** 工具结果全文查看器：在临时 alternate screen 中渲染，退出后不进入主屏 scrollback。 */
 export interface ToolResultOverlayOptions {
   onClose: () => void;
   /** 结果区固定可见行数。pi-tui overlay 只把 render(width) 的行叠到 viewport。 */
@@ -264,9 +357,16 @@ export class ToolResultOverlayComponent implements Component, Focusable {
   private selectedIndex = 0;
   private firstLine = 0;
   private readonly visibleLineCount: number;
+  private viewportHeight: number;
 
   constructor(private readonly options: ToolResultOverlayOptions) {
     this.visibleLineCount = Math.max(1, options.visibleLines ?? 14);
+    this.viewportHeight = this.visibleLineCount;
+  }
+
+  /** 临时备用屏打开时按终端高度收敛可见行数。 */
+  setViewportHeight(height: number): void {
+    this.viewportHeight = Math.max(1, height);
   }
 
   /** 只收集已有结果全文；running 的调用仍留在历史流中。 */
@@ -300,8 +400,9 @@ export class ToolResultOverlayComponent implements Component, Focusable {
       call.result === ""
         ? ["（空结果）"]
         : (call.result ?? "").split("\n").flatMap((line) => line === "" ? [""] : wrapTextWithAnsi(line, innerWidth));
-    this.firstLine = Math.min(this.firstLine, Math.max(0, resultLines.length - this.visibleLineCount));
-    const visible = resultLines.slice(this.firstLine, this.firstLine + this.visibleLineCount);
+    const visibleLineCount = this.viewportHeight;
+    this.firstLine = Math.min(this.firstLine, Math.max(0, resultLines.length - visibleLineCount));
+    const visible = resultLines.slice(this.firstLine, this.firstLine + visibleLineCount);
     const mark = call.isError === true ? "✗" : "✓";
     const title = `┌─ 工具结果 ${mark} ${call.toolName} · ${this.selectedIndex + 1}/${this.calls.length} · ${call.durationMs ?? 0}ms`;
     const position = `  行 ${this.firstLine + 1}-${this.firstLine + visible.length} / ${resultLines.length}`;
@@ -326,9 +427,9 @@ export class ToolResultOverlayComponent implements Component, Focusable {
     } else if (matchesKey(data, "down")) {
       this.firstLine += 1;
     } else if (matchesKey(data, "pageUp")) {
-      this.firstLine = Math.max(0, this.firstLine - this.visibleLineCount);
+      this.firstLine = Math.max(0, this.firstLine - this.viewportHeight);
     } else if (matchesKey(data, "pageDown")) {
-      this.firstLine += this.visibleLineCount;
+      this.firstLine += this.viewportHeight;
     } else if (matchesKey(data, "home")) {
       this.firstLine = 0;
     } else if (matchesKey(data, "end")) {
@@ -369,7 +470,7 @@ export class TuiRenderer implements Renderer {
   private lastSeq = 0;
   private startup?: TuiStartupView;
   private initialViewModel?: ViewModel;
-  private overlayHandle: OverlayHandle | null = null;
+  private toolResultViewer: TuiAltScreen | null = null;
 
   constructor(private readonly options: TuiRendererOptions) {
     this.tui = options.tui;
@@ -387,6 +488,17 @@ export class TuiRenderer implements Renderer {
 
   start(): void {
     this.tui.start();
+  }
+
+  /**
+   * 最终退出前吸收晚到的键盘协议响应。
+   *
+   * ProcessTerminal.stop() 是同步的；如果先恢复回显，iTerm2 等终端的晚到响应
+   * 会被回显到旧输入区，甚至泄漏到父 shell。这里先禁用协议并等待输入空闲，
+   * 再由 stop() 清理终端状态。
+   */
+  async drainInput(): Promise<void> {
+    await this.tui.terminal.drainInput(150, 50);
   }
 
   stop(): void {
@@ -409,34 +521,52 @@ export class TuiRenderer implements Renderer {
     this.lastSeq = nextSeq;
     this.status.update(viewModel);
     this.toolResultOverlay.update(viewModel.toolCalls);
-    this.tui.requestRender();
+    // 查看器打开时主 TUI 已暂停；新事件仍要刷新当前查看器。
+    if (this.toolResultViewer !== null) this.toolResultViewer.requestRender();
+    else this.tui.requestRender();
   }
 
   get toolResultActive(): boolean {
-    return this.overlayHandle !== null;
+    return this.toolResultViewer !== null;
   }
 
   toggleToolResult(): void {
     if (this.confirmation.isActive) return;
-    if (this.overlayHandle !== null) {
+    if (this.toolResultViewer !== null) {
       this.closeToolResult();
       return;
     }
     if (!this.toolResultOverlay.open()) return;
-    this.overlayHandle = this.tui.showOverlay(this.toolResultOverlay, {
-      width: "90%",
-      maxHeight: "80%",
-      anchor: "center",
-      margin: 1,
-    });
-    this.tui.requestRender();
+    this.toolResultOverlay.setViewportHeight(Math.max(1, this.tui.terminal.rows - 3));
+    const viewer = new TuiAltScreen(this.tui.terminal, false, undefined, { mouse: false });
+    viewer.addChild(this.toolResultOverlay);
+    viewer.setFocus(this.toolResultOverlay);
+    this.toolResultViewer = viewer;
+    // 主屏只保留现场，alternate screen 负责瞬态全文；底层终端只做回调移交。
+    const terminal = this.tui.terminal;
+    if (terminal instanceof SharedTerminal) terminal.beginHandoff();
+    try {
+      this.tui.stop({ preserveScreen: true });
+      viewer.start();
+    } finally {
+      if (terminal instanceof SharedTerminal) terminal.endHandoff();
+    }
   }
 
   closeToolResult(): void {
-    if (this.overlayHandle === null) return;
-    this.overlayHandle.hide();
-    this.overlayHandle = null;
-    this.tui.requestRender();
+    const viewer = this.toolResultViewer;
+    if (viewer === null) return;
+    this.toolResultViewer = null;
+    const terminal = viewer.terminal;
+    if (terminal instanceof SharedTerminal) terminal.beginHandoff();
+    try {
+      viewer.stop({ preserveScreen: true });
+      viewer.clear();
+      this.tui.start();
+      this.tui.setFocus(this.options.editor);
+    } finally {
+      if (terminal instanceof SharedTerminal) terminal.endHandoff();
+    }
   }
 
   private rebuildInitialHistory(): void {

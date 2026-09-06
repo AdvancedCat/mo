@@ -15,9 +15,10 @@ M7 决定引入 TUI。动手前必须先回答三个问题：渲染接口怎么�
 2. **渲染接缝演进为「前端驱动器（Frontend）」：**
    - `Renderer` 接口补充可选生命周期方法（`start` / `stop`）——raw mode 初始化、终端状态恢复有了落点；可选方法加法，不破坏既有 CliRenderer；
    - 新增 `Frontend` 抽象：拥有 stdin、输入循环与终端生命周期。行式前端 = 现 readline REPL 逻辑原样迁入；TUI 前端 = pi-tui 驱动器整体接管键盘输入；
-   - `cli.ts` 退化为纯装配（解析参数 → 组内核 → `frontend.run()`），不再持有任何输入循环。
+   - `cli.ts` 退化为纯装配（解析参数 → 组内核 → `frontend.run()`），不再持有任何输入循环；
+   - 主屏与临时备用屏共享同一个底层 Terminal，切换时只移交 input / resize 回调，不重复启动 / 停止终端；最终退出前先吸收晚到键盘协议响应，再恢复回显。
 3. **界面视图从事件流派生。** 新增纯函数构建器 `EventEnvelope[] → ViewModel`（消息块、工具调用状态、token 用量、权限状态、压缩水位），与 `derive.ts`（上下文投影）、`replay.ts`（校验投影）同构——界面是事件流的第三个派生视图。行式渲染改吃同一 ViewModel（外观不变），TUI 与行式共享同一数据源。
-4. **TUI 采用 pi-tui（现行包名 `@earendil-works/pi-tui`；原 `@mariozechner/pi-tui` 已由作者标记 deprecated，属于包名迁移而非技术路线变更），并选择行内式布局。** Pi 的实战路线证明它更适合常驻对话式 agent：差分渲染与 CSI 2026 同步输出降低闪烁；历史写入原生 scrollback，输入区 / footer 钉底，避免全屏接管后的滚动语义重构；组件接口保持 `render(width): string[]`、`handleInput`、`invalidate` 的显式数据流；`Focusable` 与零宽光标标记（APC 序列）把 CJK / IME 光标定位作为一等公民处理。这与 mo 的学习目标一致：读得懂、改得动、能在真机上验证终端交互的深水区。
+4. **TUI 采用 pi-tui（现行包名 `@earendil-works/pi-tui`；原 `@mariozechner/pi-tui` 已由作者标记 deprecated，属于包名迁移而非技术路线变更），并选择行内式布局。** Pi 的实战路线证明它更适合常驻对话式 agent：差分渲染与 CSI 2026 同步输出降低闪烁；历史写入原生 scrollback，输入区 / footer 钉底，避免全屏接管后的滚动语义重构；组件接口保持 `render(width): string[]`、`handleInput`、`invalidate` 的显式数据流；`Focusable` 与零宽光标标记（APC 序列）把 CJK / IME 光标定位作为一等公民处理。工具全文查看不使用 main-screen overlay：pi-tui 会把 overlay 合成进主屏行缓冲，历史超过 viewport 时在部分终端（如 iTerm2）可能滚入 scrollback，关闭后无法清除；因此采用临时 alternate-screen 查看器，退出后恢复原主屏。这不是常驻全屏接管，日常会话仍是行内式 main screen。这与 mo 的学习目标一致：读得懂、改得动、能在真机上验证终端交互的深水区。
 5. **print 模式（-p）永不进 TUI。** eval 依赖 -p 的非交互路径，一行不变；非 TTY 环境由 mo 装配层在启动 TUI 前回退行式。pi-tui 自身的 Terminal 启动防护必须保持 fail-fast：若被绕过装配层直接初始化，应抛错而非挂死。
 6. **历史重建。** TUI 启动时（含 resume/fork）从 trace 重放事件构建完整会话视图——事件溯源红利的首次界面兑现。
 
@@ -34,7 +35,8 @@ M7 决定引入 TUI。动手前必须先回答三个问题：渲染接口怎么�
 - ✅ ADR-0002 的接缝经受真实压力检验，接口盲区（生命周期、输入所有权）一次性补齐——"渲染层是可替换件"从口号变成证据。
 - ✅ ViewModel 是纯函数，可脱离终端测试：既有 trace 回放 → ViewModel 快照的同构回归，符合验证三律。
 - ✅ resume / fork 获得完整可视化历史——行式 UI 做不到的能力。
-- ✅ 行内式布局保留原生 scrollback 与终端复制习惯；输入区 / footer 必须实现 sticky-bottom，避免长输出把输入框顶出可视区。
+- ✅ 行内式布局保留原生 scrollback 与终端复制习惯；输入区 / footer 必须实现 sticky-bottom，避免长输出把输入框顶出可视区。工具全文查看是瞬态 alternate screen，退出后不污染主屏 scrollback。
+- ✅ 终端生命周期的「同一语义只有一个实现」同样成立：多屏共享 Terminal 与一次性协议握手，避免把屏幕切换实现成重复 raw-mode / 协议协商。
 - ⚠️ pi-tui 生态与维护规模小于 Ink，版本演进可能更贴近 Pi 自身需求；接受理由是其源码小、行为透明、终端深水区能力现成，且本里程碑目标是理解与验证而非追求生产成熟度。
 - ⚠️ raw mode 下 Ctrl-C 不再天然走 SIGINT：三态语义（空闲退出 / 执行中中止 / 权限确认中拒绝且 fail-closed）必须显式实现并进平价验收。
 - ⚠️ 中文 IME / CJK 宽字符是硬验收风险：候选框跟随、光标定位与真机输入必须验证，不能只用 ASCII 键盘测试替代。

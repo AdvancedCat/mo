@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { EventLog } from "../core/event-log.ts";
 import type { TurnEndReason } from "../core/types.ts";
-import { TuiRenderer, type TuiStartupView } from "../render/tui.ts";
+import { SharedTerminal, TuiRenderer, type TuiStartupView } from "../render/tui.ts";
 import { ViewModelStore } from "../render/view-model-store.ts";
 import type { Frontend } from "./types.ts";
 import type { TurnRunner } from "./line.ts";
@@ -28,6 +28,9 @@ export interface TuiFrontendOptions {
   runTurn: TurnRunner;
   createTerminal?: () => Terminal;
   createRenderer?: (tui: TUI, editor: Editor) => TuiRenderer;
+  /** 仅做 TTY 防线；ProcessTerminal 仍拥有真实 stdin/stdout */
+  stdin?: { isTTY?: boolean };
+  stdout?: { isTTY?: boolean };
 }
 
 const plainEditorTheme: EditorTheme = {
@@ -50,10 +53,15 @@ export class TuiFrontend implements Frontend<TuiStartupView> {
   private running = false;
   private exitRequested = false;
   private pendingPrompt: ((value: string | null) => void) | null = null;
+  private readonly stdin: { isTTY?: boolean };
+  private readonly stdout: { isTTY?: boolean };
 
   constructor(private readonly options: TuiFrontendOptions) {
+    this.stdin = options.stdin ?? process.stdin;
+    this.stdout = options.stdout ?? process.stdout;
     const terminal = options.createTerminal?.() ?? new ProcessTerminal();
-    const tui = new TuiMainScreen(terminal);
+    const sharedTerminal = new SharedTerminal(terminal);
+    const tui = new TuiMainScreen(sharedTerminal);
     this.editor = new Editor(tui, plainEditorTheme);
     this.renderer =
       options.createRenderer?.(tui, this.editor) ??
@@ -67,6 +75,11 @@ export class TuiFrontend implements Frontend<TuiStartupView> {
   }
 
   async run(startup: TuiStartupView): Promise<number | undefined> {
+    // 装配层已回退非 TTY；这里是第二道防线，防止绕过 cli.ts 直接启动后挂死。
+    if (this.stdin.isTTY !== true || this.stdout.isTTY !== true) {
+      this.unsubscribe();
+      throw new Error("TUI 需要交互终端（stdin/stdout 均为 TTY）；非交互环境请使用 --ui line 或 -p");
+    }
     if (this.running) throw new Error("TuiFrontend 不能重复启动");
     this.running = true;
     this.exitRequested = false;
@@ -127,6 +140,7 @@ export class TuiFrontend implements Frontend<TuiStartupView> {
       this.pendingPrompt?.(null);
       this.pendingPrompt = null;
       this.editor.disableSubmit = true;
+      await this.renderer.drainInput();
       this.renderer.stop();
       this.unsubscribe();
       this.running = false;

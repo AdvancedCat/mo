@@ -12,6 +12,8 @@ import type { EventEnvelope } from "../src/core/types.ts";
 class FakeTerminal implements Terminal {
   started = false;
   stopped = false;
+  drainCount = 0;
+  lifecycle: string[] = [];
   writes: string[] = [];
   private onInput?: (data: string) => void;
   private onResize?: () => void;
@@ -19,6 +21,7 @@ class FakeTerminal implements Terminal {
   rows = 24;
 
   start(onInput: (data: string) => void, onResize: () => void): void {
+    this.lifecycle.push("start");
     this.onInput = onInput;
     this.onResize = onResize;
     this.started = true;
@@ -26,12 +29,16 @@ class FakeTerminal implements Terminal {
   }
 
   stop(): void {
+    this.lifecycle.push("stop");
     this.stopped = true;
     delete this.onInput;
     delete this.onResize;
   }
 
-  async drainInput(): Promise<void> {}
+  async drainInput(): Promise<void> {
+    this.drainCount += 1;
+    this.lifecycle.push("drain");
+  }
 
   write(data: string): void {
     this.writes.push(data);
@@ -72,6 +79,8 @@ function setup(runTurn: TurnRunner) {
     log,
     runTurn,
     createTerminal: () => terminal,
+    stdin: { isTTY: true },
+    stdout: { isTTY: true },
   });
   return { terminal, frontend, log };
 }
@@ -128,6 +137,19 @@ describe("TuiFrontend", () => {
     await expect(running).resolves.toBe(0);
   });
 
+  it("最终退出前先吸收晚到输入，再恢复终端回显", async () => {
+    const { terminal, frontend } = setup(async () => "completed");
+    const running = frontend.run(startup);
+    await vi.waitFor(() => expect(terminal.started).toBe(true));
+
+    terminal.input("/exit");
+    terminal.input("\r");
+    await expect(running).resolves.toBe(0);
+
+    expect(terminal.drainCount).toBe(1);
+    expect(terminal.lifecycle.filter((item) => item !== "start")).toEqual(["drain", "stop"]);
+  });
+
   it("Ctrl-D 沿用 readline 语义：输入非空不退出，清空后才 EOF", async () => {
     const { terminal, frontend } = setup(async () => "completed");
     const running = frontend.run(startup);
@@ -141,6 +163,41 @@ describe("TuiFrontend", () => {
     terminal.input("\x7f");
     terminal.input("\x04");
     await expect(running).resolves.toBe(0);
+  });
+
+  it("权限确认中 Ctrl-C 拒绝且 fail-closed，不触发空闲退出", async () => {
+    const { terminal, frontend } = setup(async () => "completed");
+    const running = frontend.run(startup);
+    await vi.waitFor(() => expect(terminal.started).toBe(true));
+
+    const decision = frontend.renderer.ask({
+      toolName: "bash",
+      inputPreview: "{\"command\":\"rm -rf /tmp/x\"}",
+      input: { command: "rm -rf /tmp/x" },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    terminal.input("\x03");
+    await expect(decision).resolves.toBe(false);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(terminal.stopped).toBe(false);
+    expect(frontend.renderer.confirmation.render(60)).toEqual([]);
+
+    terminal.input("/exit");
+    terminal.input("\r");
+    await expect(running).resolves.toBe(0);
+  });
+
+  it("绕过装配层直接启动且非 TTY 时 fail-fast，不进入 raw terminal", async () => {
+    const terminal = new FakeTerminal();
+    const frontend = new TuiFrontend({
+      log: new EventLog(null),
+      runTurn: async () => "completed",
+      createTerminal: () => terminal,
+      stdin: { isTTY: false },
+      stdout: { isTTY: true },
+    });
+    await expect(frontend.run(startup)).rejects.toThrow(/TUI 需要交互终端/);
+    expect(terminal.started).toBe(false);
   });
 
   it("空闲 Ctrl-C 直接退出；执行中 Ctrl-C 中止当前回合", async () => {
