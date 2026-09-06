@@ -83,6 +83,10 @@ export class TuiFrontend implements Frontend<TuiStartupView> {
         this.requestExit();
         return { consume: true };
       }
+      if (matchesKey(data, "ctrl+o")) {
+        this.renderer.toggleToolResult();
+        return { consume: true };
+      }
       if (matchesKey(data, "ctrl+d")) {
         if (this.renderer.interruptConfirmation()) return { consume: true };
         // readline 语义：输入框非空时 Ctrl-D 不触发 EOF，只由 Editor 处理光标/编辑。

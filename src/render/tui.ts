@@ -12,12 +12,13 @@ import {
   wrapTextWithAnsi,
   type Component,
   type Focusable,
+  type OverlayHandle,
   type TUI,
 } from "@earendil-works/pi-tui";
 import type { AskFn } from "../permissions/gate.ts";
 import type { ContentBlock } from "../core/types.ts";
 import type { Renderer } from "./types.ts";
-import type { ViewModel, ViewModelEntry } from "./view-model.ts";
+import type { ToolCallView, ViewModel, ViewModelEntry } from "./view-model.ts";
 
 export interface TuiStartupView {
   model: string;
@@ -250,6 +251,107 @@ export class PermissionConfirmationComponent implements Component, Focusable {
   }
 }
 
+/** 工具结果全文浮层：只叠在当前 viewport 上，关闭后不追加/改写任何历史行。 */
+export interface ToolResultOverlayOptions {
+  onClose: () => void;
+  /** 结果区固定可见行数。pi-tui overlay 只把 render(width) 的行叠到 viewport。 */
+  visibleLines?: number;
+}
+
+export class ToolResultOverlayComponent implements Component, Focusable {
+  focused = false;
+  private calls: ToolCallView[] = [];
+  private selectedIndex = 0;
+  private firstLine = 0;
+  private readonly visibleLineCount: number;
+
+  constructor(private readonly options: ToolResultOverlayOptions) {
+    this.visibleLineCount = Math.max(1, options.visibleLines ?? 14);
+  }
+
+  /** 只收集已有结果全文；running 的调用仍留在历史流中。 */
+  update(toolCalls: readonly ToolCallView[]): void {
+    const previousCallId = this.calls[this.selectedIndex]?.callId;
+    this.calls = toolCalls.filter((call) => call.result !== undefined);
+    const previousIndex = previousCallId === undefined ? -1 : this.calls.findIndex((call) => call.callId === previousCallId);
+    this.selectedIndex =
+      previousIndex >= 0 ? previousIndex
+      : this.calls.length === 0 ? 0
+      : this.calls.length - 1;
+  }
+
+  open(): boolean {
+    if (this.calls.length === 0) return false;
+    this.selectedIndex = this.calls.length - 1;
+    this.firstLine = 0;
+    return true;
+  }
+
+  invalidate(): void {
+    // render 每次按当前宽度重新 wrap；滚动位置会在 render 中按行数收敛。
+  }
+
+  render(width: number): string[] {
+    const call = this.calls[this.selectedIndex];
+    if (call === undefined) return [];
+    const maxWidth = Math.max(1, width);
+    const innerWidth = Math.max(1, width - 2);
+    const resultLines =
+      call.result === ""
+        ? ["（空结果）"]
+        : (call.result ?? "").split("\n").flatMap((line) => line === "" ? [""] : wrapTextWithAnsi(line, innerWidth));
+    this.firstLine = Math.min(this.firstLine, Math.max(0, resultLines.length - this.visibleLineCount));
+    const visible = resultLines.slice(this.firstLine, this.firstLine + this.visibleLineCount);
+    const mark = call.isError === true ? "✗" : "✓";
+    const title = `┌─ 工具结果 ${mark} ${call.toolName} · ${this.selectedIndex + 1}/${this.calls.length} · ${call.durationMs ?? 0}ms`;
+    const position = `  行 ${this.firstLine + 1}-${this.firstLine + visible.length} / ${resultLines.length}`;
+    const footer = "└─ ↑↓ 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · ←/→ 切换 · Esc 收起";
+    return [
+      truncateToWidth(title, maxWidth),
+      ...visible.map((line) => truncateToWidth(`│ ${line}`, maxWidth)),
+      truncateToWidth(footer, maxWidth),
+      truncateToWidth(position, maxWidth),
+    ];
+  }
+
+  handleInput(data: string): void {
+    const callCount = this.calls.length;
+    if (callCount === 0) return;
+    if (matchesKey(data, "escape") || matchesKey(data, "ctrl+o")) {
+      this.options.onClose();
+      return;
+    }
+    if (matchesKey(data, "up")) {
+      this.firstLine = Math.max(0, this.firstLine - 1);
+    } else if (matchesKey(data, "down")) {
+      this.firstLine += 1;
+    } else if (matchesKey(data, "pageUp")) {
+      this.firstLine = Math.max(0, this.firstLine - this.visibleLineCount);
+    } else if (matchesKey(data, "pageDown")) {
+      this.firstLine += this.visibleLineCount;
+    } else if (matchesKey(data, "home")) {
+      this.firstLine = 0;
+    } else if (matchesKey(data, "end")) {
+      this.firstLine = Number.MAX_SAFE_INTEGER;
+    } else if (
+      matchesKey(data, "left") ||
+      matchesKey(data, "shift+tab")
+    ) {
+      this.select((this.selectedIndex - 1 + callCount) % callCount);
+    } else if (
+      matchesKey(data, "right") ||
+      matchesKey(data, "tab")
+    ) {
+      this.select((this.selectedIndex + 1) % callCount);
+    }
+  }
+
+  private select(index: number): void {
+    this.selectedIndex = index;
+    this.firstLine = 0;
+  }
+}
+
 export interface TuiRendererOptions {
   tui: TUI;
   /** 输入框由前端拥有，渲染器只负责把它插在历史流与确认区之间。 */
@@ -261,7 +363,13 @@ export class TuiRenderer implements Renderer {
   readonly history = new HistoryStreamComponent();
   readonly status = new StatusBarComponent();
   readonly confirmation = new PermissionConfirmationComponent();
+  readonly toolResultOverlay = new ToolResultOverlayComponent({
+    onClose: () => this.closeToolResult(),
+  });
   private lastSeq = 0;
+  private startup?: TuiStartupView;
+  private initialViewModel?: ViewModel;
+  private overlayHandle: OverlayHandle | null = null;
 
   constructor(private readonly options: TuiRendererOptions) {
     this.tui = options.tui;
@@ -272,14 +380,9 @@ export class TuiRenderer implements Renderer {
   }
 
   configure(startup: TuiStartupView): void {
+    this.startup = startup;
     this.status.setStartup(startup);
-    this.history.appendNotice(
-      `mo 已启动 · ${startup.model} · preset: ${startup.presetName}\n` +
-      "（/exit 或 Ctrl-D 退出 · Ctrl-C 中止当前回合）",
-    );
-    if (startup.resumeBanner !== undefined && startup.resumeBanner !== "") {
-      this.history.appendNotice(startup.resumeBanner);
-    }
+    this.rebuildInitialHistory();
   }
 
   start(): void {
@@ -287,14 +390,15 @@ export class TuiRenderer implements Renderer {
   }
 
   stop(): void {
+    this.closeToolResult();
     this.tui.stop();
   }
 
   prime(viewModel: ViewModel): void {
-    this.history.reset();
-    for (const entry of viewModel.entries) this.history.appendEntry(entry);
-    this.lastSeq = lastSeq(viewModel);
+    this.initialViewModel = viewModel;
+    this.rebuildInitialHistory();
     this.status.update(viewModel);
+    this.toolResultOverlay.update(viewModel.toolCalls);
   }
 
   render(viewModel: ViewModel): void {
@@ -304,7 +408,52 @@ export class TuiRenderer implements Renderer {
     }
     this.lastSeq = nextSeq;
     this.status.update(viewModel);
+    this.toolResultOverlay.update(viewModel.toolCalls);
     this.tui.requestRender();
+  }
+
+  get toolResultActive(): boolean {
+    return this.overlayHandle !== null;
+  }
+
+  toggleToolResult(): void {
+    if (this.confirmation.isActive) return;
+    if (this.overlayHandle !== null) {
+      this.closeToolResult();
+      return;
+    }
+    if (!this.toolResultOverlay.open()) return;
+    this.overlayHandle = this.tui.showOverlay(this.toolResultOverlay, {
+      width: "90%",
+      maxHeight: "80%",
+      anchor: "center",
+      margin: 1,
+    });
+    this.tui.requestRender();
+  }
+
+  closeToolResult(): void {
+    if (this.overlayHandle === null) return;
+    this.overlayHandle.hide();
+    this.overlayHandle = null;
+    this.tui.requestRender();
+  }
+
+  private rebuildInitialHistory(): void {
+    this.history.reset();
+    if (this.startup !== undefined) {
+      this.history.appendNotice(
+        `mo 已启动 · ${this.startup.model} · preset: ${this.startup.presetName}\n` +
+        "（/exit 或 Ctrl-D 退出 · Ctrl-C 中止当前回合 · Ctrl-O 展开工具结果）",
+      );
+      if (this.startup.resumeBanner !== undefined && this.startup.resumeBanner !== "") {
+        this.history.appendNotice(this.startup.resumeBanner);
+      }
+    }
+    if (this.initialViewModel !== undefined) {
+      for (const entry of this.initialViewModel.entries) this.history.appendEntry(entry);
+    }
+    this.lastSeq = this.initialViewModel === undefined ? 0 : lastSeq(this.initialViewModel);
   }
 
   endTurn(): void {
@@ -314,6 +463,7 @@ export class TuiRenderer implements Renderer {
 
   /** 中断 / EOF 的收尾文案必须在 stop 前同步落进主屏输出。 */
   renderExit(): void {
+    this.closeToolResult();
     this.history.appendNotice("再见");
     this.tui.renderNow();
   }
@@ -325,6 +475,7 @@ export class TuiRenderer implements Renderer {
   readonly ask: AskFn = async (info, signal) => {
     if (signal?.aborted) return false;
     const editor = this.options.editor;
+    this.closeToolResult();
     editor.disableSubmit = true;
     this.tui.setFocus(this.confirmation);
     const abort = (): void => {
@@ -362,6 +513,6 @@ function toolResultLines(result: string, isError: boolean): string[] {
   if (result === "") return isError ? ["  ✗ 工具返回错误"] : [];
   const lines = result.split("\n").slice(0, 12).map((line) => `  ${line}`);
   const total = result.split("\n").length;
-  if (total > 12) lines.push(`  …（共 ${total} 行，P3 支持展开）`);
+  if (total > 12) lines.push(`  …（共 ${total} 行，Ctrl+O 展开全文）`);
   return lines;
 }

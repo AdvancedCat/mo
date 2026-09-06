@@ -6,6 +6,7 @@ import { buildViewModel, type ViewModel } from "../src/render/view-model.ts";
 import {
   HistoryStreamComponent,
   PermissionConfirmationComponent,
+  ToolResultOverlayComponent,
   StatusBarComponent,
 } from "../src/render/tui.ts";
 
@@ -47,6 +48,56 @@ describe("HistoryStreamComponent", () => {
     expect(lines).toContain("中文文件");
   });
 
+});
+
+describe("ToolResultOverlayComponent", () => {
+  it("展示全文、CJK 不超宽，并支持翻页与结果切换", () => {
+    const closed: boolean[] = [];
+    const overlay = new ToolResultOverlayComponent({
+      onClose: () => closed.push(true),
+      visibleLines: 3,
+    });
+    overlay.update([
+      { callId: "call-1", toolName: "bash", status: "succeeded", result: Array.from({ length: 12 }, (_, i) => `第${i + 1}行中文内容`).join("\n"), durationMs: 12 },
+      { callId: "call-2", toolName: "read", status: "failed", result: "第二个结果", isError: true, durationMs: 20 },
+    ]);
+    expect(overlay.open()).toBe(true);
+
+    // open 打开最近结果；left 回到上一条。
+    let text = overlay.render(40).join("\n");
+    expect(text).toContain("read");
+    expect(text).toContain("第二个结果");
+    overlay.handleInput("\x1b[D");
+    text = overlay.render(40).join("\n");
+    expect(text).toContain("bash");
+    expect(text).toContain("第1行中文内容");
+    expect(text).not.toContain("第4行中文内容");
+    expect(overlay.render(20).every((line) => visibleWidth(line) <= 20)).toBe(true);
+
+    overlay.handleInput("\x1b[6~");
+    text = overlay.render(40).join("\n");
+    expect(text).toContain("第4行中文内容");
+    expect(text).not.toContain("第1行中文内容");
+
+    overlay.handleInput("\x1b[H");
+    text = overlay.render(40).join("\n");
+    expect(text).toContain("第1行中文内容");
+    overlay.handleInput("\x1b[F");
+    text = overlay.render(40).join("\n");
+    expect(text).toContain("第10行中文内容");
+    expect(text).not.toContain("第1行中文内容");
+
+    overlay.handleInput("\x1b[C");
+    text = overlay.render(40).join("\n");
+    expect(text).toContain("read");
+    expect(text).toContain("第二个结果");
+
+    overlay.handleInput("\x1b");
+    expect(closed).toEqual([true]);
+    expect(overlay.open()).toBe(true);
+    overlay.handleInput("\x0f");
+    expect(closed).toEqual([true, true]);
+  });
 });
 
 describe("StatusBarComponent", () => {

@@ -73,7 +73,7 @@ function setup(runTurn: TurnRunner) {
     runTurn,
     createTerminal: () => terminal,
   });
-  return { terminal, frontend };
+  return { terminal, frontend, log };
 }
 
 describe("TuiFrontend", () => {
@@ -95,6 +95,37 @@ describe("TuiFrontend", () => {
     terminal.input("\r");
     await expect(running).resolves.toBe(0);
     expect(terminal.stopped).toBe(true);
+  });
+
+  it("Ctrl-O 展开最近工具结果，Esc 收起且不改动历史行", async () => {
+    const { terminal, frontend, log } = setup(async () => "completed");
+    const running = frontend.run(startup);
+    await vi.waitFor(() => expect(terminal.started).toBe(true));
+
+    log.append("tool/result", {
+      callId: "call-1",
+      toolName: "bash",
+      content: Array.from({ length: 30 }, (_, i) => `结果第${i + 1}行`).join("\n"),
+      isError: false,
+      durationMs: 12,
+      origin: "executed",
+    });
+    await vi.waitFor(() => expect(terminal.started).toBe(true));
+    terminal.input("\x0f");
+    await vi.waitFor(() => expect(frontend.renderer.toolResultActive).toBe(true));
+    const historyBeforeClose = frontend.renderer.history.render(80).join("\n");
+
+    terminal.input("\x1b[6~");
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(frontend.renderer.toolResultOverlay.render(60).join("\n")).toContain("结果第");
+
+    terminal.input("\x1b");
+    await vi.waitFor(() => expect(frontend.renderer.toolResultActive).toBe(false));
+    expect(frontend.renderer.history.render(80).join("\n")).toBe(historyBeforeClose);
+
+    terminal.input("/exit");
+    terminal.input("\r");
+    await expect(running).resolves.toBe(0);
   });
 
   it("Ctrl-D 沿用 readline 语义：输入非空不退出，清空后才 EOF", async () => {
