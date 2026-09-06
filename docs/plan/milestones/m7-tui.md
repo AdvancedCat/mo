@@ -15,10 +15,10 @@
 
 - [x] 渲染接缝演进：`Renderer` 补可选生命周期（start / stop）；新增 `Frontend` 抽象（stdin 所有权 + 输入循环 + 终端生命周期）；`cli.ts` 退化为纯装配
 - [x] ViewModel 构建器：`EventEnvelope[] → ViewModel` 纯函数（消息块、工具调用状态、token 用量、权限状态、压缩水位）；行式渲染换数据源、外观不变
-- [ ] pi-tui 行内式最小版：原生 scrollback 历史流 + 底部输入框 + 状态栏（模型 / token / 压缩水位 / trace 路径）+ 权限确认区；输入区 / footer sticky-bottom
+- [x] pi-tui 行内式最小版：原生 scrollback 历史流 + 底部输入框 + 状态栏（模型 / token / 压缩水位 / trace 路径）+ 权限确认区；输入区 / footer sticky-bottom
 - [ ] resume / fork 历史重建：TUI 启动时从 trace 重放事件，打开即完整会话
 - [ ] 工具结果可展开查看（突破行式 12 行截断；展开视图读取结果全文，收起后不破坏 scrollback）
-- [ ] `--ui tui|line` 参数；非 TTY 在装配层自动回退行式；`-p` 模式永远走行式（eval 保护）
+- [x] `--ui tui|line` 参数；非 TTY 在装配层自动回退行式；`-p` 模式永远走行式（eval 保护）
 - [ ] REPL 平价迁移：/exit、Ctrl-C 三态（空闲退出 / 执行中中止 / 权限确认中拒绝且 fail-closed）、Ctrl-D、权限 y/n、resume / fork / replay 全参数
 
 ## Not in Scope
@@ -53,7 +53,7 @@
 |---|---|---|
 | P0 | spec 定稿 + ADR-0009 评审 + 开分支 `feat/m7-tui` | ✅ 已完成（2026-09-06） |
 | P1 | 纯重构：Frontend 抽取 + ViewModel 构建器 + 行式换数据源（外观不变） | ✅ 已完成（2026-09-06，见 [M7 P1 评估记录](../../eval/runs/2026-09-06-m7-p1.md)） |
-| P2 | pi-tui 行内式最小版（历史流 / 输入框 / 权限确认 / 状态栏）+ `--ui` 开关 | REPL 平价清单 + IME / CJK 真机冒烟（2026-09-06 已完成实现与自动化/PTY 冒烟，中文 IME 候选框待人工验收） |
+| P2 | pi-tui 行内式最小版（历史流 / 输入框 / 权限确认 / 状态栏）+ `--ui` 开关 | ✅ 已完成（2026-09-06，见 [M7 P2 验证记录](../../eval/runs/2026-09-06-m7-p2.md)；用户确认 IME / CJK 真机表现） |
 | P3 | 历史重建（resume / fork 全量回放）+ 工具结果展开 | trace 同构回归 |
 | P4 | 非 TTY 回退、收尾检查（core diff 为空）、retro + 决策落盘 + tag `m7-tui` | DoD 全绿 |
 
