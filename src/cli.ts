@@ -6,13 +6,12 @@
  */
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
-import readline from "node:readline/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
 import { startSession } from "./core/session.ts";
 import { forkToFile, readSessionStart, resumeSession } from "./core/resume.ts";
-import type { SessionPresetSnapshot } from "./core/types.ts";
+import type { SessionPresetSnapshot, TurnEndReason } from "./core/types.ts";
 import { formatReplayReport, replayTrace } from "./core/replay.ts";
 import { ContextManager, DEFAULT_COMPACT_AT_TOKENS, DEFAULT_KEEP_CHARS, makeProviderSummarizer } from "./core/context-manager.ts";
 import { runTurn } from "./core/loop.ts";
@@ -23,6 +22,7 @@ import { ModeGate } from "./permissions/mode-gate.ts";
 import { SeatbeltSandbox, checkSeatbeltAvailable, type SandboxWrapper } from "./permissions/seatbelt.ts";
 import { CliRenderer } from "./render/cli.ts";
 import type { Renderer } from "./render/types.ts";
+import { LineFrontend } from "./frontend/line.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { parseArgs, UnknownArgError, USAGE, type CliArgs } from "./args.ts";
 import { loadDotEnv } from "./env.ts";
@@ -225,12 +225,15 @@ async function main(): Promise<void> {
   }
   const mode = args.prompt !== undefined ? "print" : "repl";
 
-  // 全进程唯一的 readline 接口：REPL 提问与权限确认共用（一个 stdin 只能挂一个
-  // readline，否则两个接口都回显，按键出现两遍——见 render/cli.ts 文件头注释）
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  // 前端驱动器拥有唯一的 readline / SIGINT / 回合中断状态（ADR-0009）。
+  // runTurn 回调到真正 run() 时才会调用，因此可以引用后方才装配完成的内核依赖。
+  const frontend = new LineFrontend({
+    log,
+    createRenderer: (rl) => new CliRenderer(rl),
+    runTurn: (text, signal) => runOneTurn(text, signal),
+  });
   // 装配层只认 Renderer 接口（M4 可替换件之一；换 TUI/Web 新增实现即可）
-  const renderer: Renderer = new CliRenderer(rl);
-  log.subscribe((event) => renderer.handle(event));
+  const renderer: Renderer = frontend.renderer;
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
   // 权限门禁（M5）：--yes 全放行（eval 自动化）；否则按权限模式走规则引擎 + 模式处置矩阵。
   // 规则引擎的工作区 = 会话 cwd，家目录用于敏感路径判定（~/.ssh 等）。
@@ -287,69 +290,37 @@ async function main(): Promise<void> {
     startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt, baseUrl, preset: presetSnapshot(resolved.config) });
   }
 
-  let turnController: AbortController | null = null;
-  const onInterrupt = () => {
-    // 回合进行中：中止当前回合；空闲：退出
-    if (turnController) turnController.abort();
-    else {
-      process.stdout.write("\n再见\n");
-      process.exit(0);
-    }
-  };
-  process.on("SIGINT", onInterrupt); // 非原始模式下的 Ctrl-C（回合执行中）
-  rl.on("SIGINT", onInterrupt); // readline 原始模式下读入的 Ctrl-C（提问等待中）
-
-  const runOneTurn = async (userText: string): Promise<string> => {
+  const runOneTurn = async (userText: string, signal: AbortSignal): Promise<TurnEndReason> => {
     log.append("user/message", { message: { role: "user", content: userText } });
-    turnController = new AbortController();
-    try {
-      const reason = await runTurn(
-        {
-          log,
-          contextManager,
-          provider,
-          tools,
-          gate,
-          systemPrompt,
-          // LoopPolicy（M4）展开进 LoopDeps 既有字段——loop 对 preset 零感知
-          maxIterations: resolved.config.loop.maxIterations,
-          maxTokens: resolved.config.loop.maxTokens,
-        },
-        turnController.signal,
-      );
-      return reason;
-    } finally {
-      turnController = null;
-    }
+    return await runTurn(
+      {
+        log,
+        contextManager,
+        provider,
+        tools,
+        gate,
+        systemPrompt,
+        // LoopPolicy（M4）展开进 LoopDeps 既有字段——loop 对 preset 零感知
+        maxIterations: resolved.config.loop.maxIterations,
+        maxTokens: resolved.config.loop.maxTokens,
+      },
+      signal,
+    );
   };
 
-  if (mode === "print") {
-    const reason = await runOneTurn(args.prompt!);
-    process.stdout.write(`\n[trace: ${traceFile} · turn: ${reason}]\n`);
-    rl.close();
-    process.exit(reason === "completed" ? 0 : 1);
-  }
-
-  // REPL：异步提问循环（与权限确认共用同一个 rl，串行无争用）
-  process.stdout.write(`mo 已启动 · ${model} · preset: ${resolved.config.name} · trace: ${traceFile}\n（/exit 或 Ctrl-D 退出 · Ctrl-C 中止当前回合）\n`);
-  if (resumeBanner) process.stdout.write(`${resumeBanner}\n`);
-  for (;;) {
-    let text: string;
-    try {
-      text = (await rl.question("❯ ")).trim();
-    } catch {
-      // stdin 关闭（Ctrl-D / EOF）：readline 会 reject 挂起中的 question，优雅退出而非报致命错误
-      process.stdout.write("\n再见\n");
-      process.exit(0);
-    }
-    if (text === "/exit") {
-      rl.close();
-      process.exit(0);
-    }
-    if (text.length === 0) continue;
-    await runOneTurn(text);
-    process.stdout.write("\n"); // 回合输出与下一个提示符之间保底换行（模型回答常无尾换行）
-  }
+  const exitCode = await frontend.run({
+    mode,
+    model,
+    presetName: resolved.config.name,
+    traceFile,
+    ...(resumeBanner !== "" ? { resumeBanner } : {}),
+    ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
+  });
+  // 旧 CLI 在 print/REPL 结束时都会显式退出。P1 迁移后若改成自然退出，
+  // provider 的 HTTP keep-alive 等残留句柄会让已完成进程挂到 eval timeout；
+  // 因此前端清理完成后仍由 CLI 入口立即退出（eval trace 已复现：turn/end
+  // completed 后外层 600s 超时）。
+  process.exit(exitCode ?? 0);
 }
 
 // 仅直执行时跑 main（测试 import 本模块时 argv[1] 不是 cli.ts，不触发装配与进程退出）
