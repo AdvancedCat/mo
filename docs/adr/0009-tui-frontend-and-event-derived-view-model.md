@@ -17,7 +17,7 @@ M7 决定引入 TUI。动手前必须先回答三个问题：渲染接口怎么�
    - 新增 `Frontend` 抽象：拥有 stdin、输入循环与终端生命周期。行式前端 = 现 readline REPL 逻辑原样迁入；TUI 前端 = pi-tui 驱动器整体接管键盘输入；
    - `cli.ts` 退化为纯装配（解析参数 → 组内核 → `frontend.run()`），不再持有任何输入循环。
 3. **界面视图从事件流派生。** 新增纯函数构建器 `EventEnvelope[] → ViewModel`（消息块、工具调用状态、token 用量、权限状态、压缩水位），与 `derive.ts`（上下文投影）、`replay.ts`（校验投影）同构——界面是事件流的第三个派生视图。行式渲染改吃同一 ViewModel（外观不变），TUI 与行式共享同一数据源。
-4. **TUI 采用 pi-tui（`@mariozechner/pi-tui`），并选择行内式布局。** Pi 的实战路线证明它更适合常驻对话式 agent：差分渲染与 CSI 2026 同步输出降低闪烁；历史写入原生 scrollback，输入区 / footer 钉底，避免全屏接管后的滚动语义重构；组件接口保持 `render(width): string[]`、`handleInput`、`invalidate` 的显式数据流；`Focusable` 与零宽光标标记（APC 序列）把 CJK / IME 光标定位作为一等公民处理。这与 mo 的学习目标一致：读得懂、改得动、能在真机上验证终端交互的深水区。
+4. **TUI 采用 pi-tui（现行包名 `@earendil-works/pi-tui`；原 `@mariozechner/pi-tui` 已由作者标记 deprecated，属于包名迁移而非技术路线变更），并选择行内式布局。** Pi 的实战路线证明它更适合常驻对话式 agent：差分渲染与 CSI 2026 同步输出降低闪烁；历史写入原生 scrollback，输入区 / footer 钉底，避免全屏接管后的滚动语义重构；组件接口保持 `render(width): string[]`、`handleInput`、`invalidate` 的显式数据流；`Focusable` 与零宽光标标记（APC 序列）把 CJK / IME 光标定位作为一等公民处理。这与 mo 的学习目标一致：读得懂、改得动、能在真机上验证终端交互的深水区。
 5. **print 模式（-p）永不进 TUI。** eval 依赖 -p 的非交互路径，一行不变；非 TTY 环境由 mo 装配层在启动 TUI 前回退行式。pi-tui 自身的 Terminal 启动防护必须保持 fail-fast：若被绕过装配层直接初始化，应抛错而非挂死。
 6. **历史重建。** TUI 启动时（含 resume/fork）从 trace 重放事件构建完整会话视图——事件溯源红利的首次界面兑现。
 

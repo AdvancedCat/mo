@@ -23,11 +23,29 @@ import { SeatbeltSandbox, checkSeatbeltAvailable, type SandboxWrapper } from "./
 import { CliRenderer } from "./render/cli.ts";
 import type { Renderer } from "./render/types.ts";
 import { LineFrontend } from "./frontend/line.ts";
+import { TuiFrontend } from "./frontend/tui.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { parseArgs, UnknownArgError, USAGE, type CliArgs } from "./args.ts";
 import { loadDotEnv } from "./env.ts";
 
 const DEFAULT_MODEL = "glm-5.3";
+
+export interface UiSelectionResult {
+  ui: "tui" | "line";
+  reason: "explicit" | "default" | "print" | "non-tty";
+}
+
+/** 界面装配决策：TUI 只服务交互 REPL；print 与非 TTY 一律回退 line。 */
+export function selectUi(
+  args: Pick<CliArgs, "ui" | "prompt">,
+  stdin: { isTTY?: boolean } = process.stdin,
+  stdout: { isTTY?: boolean } = process.stdout,
+): UiSelectionResult {
+  if (args.prompt !== undefined) return { ui: "line", reason: "print" };
+  if (args.ui !== "tui") return { ui: "line", reason: args.ui === undefined ? "default" : "explicit" };
+  if (stdin.isTTY !== true || stdout.isTTY !== true) return { ui: "line", reason: "non-tty" };
+  return { ui: "tui", reason: "explicit" };
+}
 
 /** 恢复/分叉时切回原会话的工作目录（评审 F2）：系统提示词声明的是原 cwd，
  *  工具若留在当前目录执行，模型会在错误的仓库里操作文件。目录已不存在则明确报错退出。 */
@@ -225,13 +243,23 @@ async function main(): Promise<void> {
   }
   const mode = args.prompt !== undefined ? "print" : "repl";
 
-  // 前端驱动器拥有唯一的 readline / SIGINT / 回合中断状态（ADR-0009）。
+  // 前端驱动器拥有唯一的输入循环与终端生命周期（ADR-0009）。
   // runTurn 回调到真正 run() 时才会调用，因此可以引用后方才装配完成的内核依赖。
-  const frontend = new LineFrontend({
-    log,
-    createRenderer: (rl) => new CliRenderer(rl),
-    runTurn: (text, signal) => runOneTurn(text, signal),
-  });
+  const uiSelection = selectUi(args);
+  if (uiSelection.reason === "non-tty") {
+    process.stderr.write("当前环境不是交互终端，--ui tui 已自动回退 line。\n");
+  }
+  const frontend: LineFrontend | TuiFrontend =
+    uiSelection.ui === "tui"
+      ? new TuiFrontend({
+          log,
+          runTurn: (text, signal) => runOneTurn(text, signal),
+        })
+      : new LineFrontend({
+          log,
+          createRenderer: (rl) => new CliRenderer(rl),
+          runTurn: (text, signal) => runOneTurn(text, signal),
+        });
   // 装配层只认 Renderer 接口（M4 可替换件之一；换 TUI/Web 新增实现即可）
   const renderer: Renderer = frontend.renderer;
   const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
