@@ -1,6 +1,6 @@
 # M7 — TUI 界面
 
-- 状态：🚧 进行中（P4 开发与验证完成，待评审合并与 tag，2026-09-06）
+- 状态：✅ 已完成（2026-09-10 合并 main，tag m7-tui）
 - 预估周期：2–3 周
 - 前置依赖：M2（trace / resume）、M4（Renderer 接口与可替换件装配）
 - 架构决策：[ADR-0009](../../adr/0009-tui-frontend-and-event-derived-view-model.md)（Accepted，2026-09-06）
@@ -56,7 +56,7 @@
 | P1 | 纯重构：Frontend 抽取 + ViewModel 构建器 + 行式换数据源（外观不变） | ✅ 已完成（2026-09-06，见 [M7 P1 评估记录](../../eval/runs/2026-09-06-m7-p1.md)） |
 | P2 | pi-tui 行内式最小版（历史流 / 输入框 / 权限确认 / 状态栏）+ `--ui` 开关 | ✅ 已完成（2026-09-06，见 [M7 P2 验证记录](../../eval/runs/2026-09-06-m7-p2.md)；用户确认 IME / CJK 真机表现） |
 | P3 | 历史重建（resume / fork 全量回放）+ 工具结果展开 | ✅ 已完成（2026-09-06，见 [M7 P3 验证记录](../../eval/runs/2026-09-06-m7-p3.md)） |
-| P4 | 非 TTY 回退、收尾检查（core diff 为空）、retro + 决策落盘 + tag `m7-tui` | ✅ 开发与验证完成（2026-09-06，见 [M7 P4 验证记录](../../eval/runs/2026-09-06-m7-p4.md)；待评审合并后打 tag） |
+| P4 | 非 TTY 回退、收尾检查（core diff 为空）、retro + 决策落盘 + tag `m7-tui` | ✅ 已完成（2026-09-06 验证，见 [M7 P4 验证记录](../../eval/runs/2026-09-06-m7-p4.md)；2026-09-10 合并 main 并打 tag） |
 
 ## Retro
 
