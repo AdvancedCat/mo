@@ -1,0 +1,52 @@
+{
+  "schema": "mo-eval-run/1",
+  "stamp": "20260906-144101",
+  "date": "2026-09-06T14:41:33+08:00",
+  "label": "m7-p1-exit-smoke",
+  "environment": {
+    "commit": "dc5d648",
+    "branch": "feat/m7-tui",
+    "dirty": true,
+    "node": "v24.20.0",
+    "model": "glm-5.3",
+    "preset": "standard",
+    "flags": "--yes",
+    "tier": "full",
+    "jobs": 1
+  },
+  "totals": {
+    "pass": 1,
+    "fail": 0,
+    "skip": 0,
+    "tokensIn": 4554,
+    "tokensOut": 712,
+    "calls": 8,
+    "userDecisions": 0,
+    "compactions": 0,
+    "total": 1,
+    "wallSecs": 32
+  },
+  "tasks": [
+    {
+      "id": "T001-extract-shared-helper",
+      "verdict": "PASS",
+      "elapsedSecs": 32,
+      "metrics": {
+        "tokensIn": 4554,
+        "tokensOut": 712,
+        "calls": 8,
+        "userDecisions": 0,
+        "compactions": 0,
+        "ctxPeak": 2907,
+        "assistantMsgs": 6
+      },
+      "session": {
+        "model": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/anthropic",
+        "preset": "standard"
+      },
+      "trace": "traces/eval-20260906-144101-T001-extract-shared-helper.jsonl",
+      "workDir": null
+    }
+  ]
+}

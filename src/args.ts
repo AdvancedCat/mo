@@ -4,6 +4,8 @@
 export interface CliArgs {
   prompt?: string | undefined;
   yes: boolean;
+  /** 界面实现：line（默认）| tui；print 与非 TTY 由装配层强制回退 line */
+  ui?: "tui" | "line" | undefined;
   model?: string | undefined;
   baseUrl?: string | undefined;
   apiKey?: string | undefined;
@@ -39,6 +41,7 @@ export const USAGE = `mo — minimal coding agent（学习项目）
   mo --fork <file> [--at <seq>]   从 trace 文件分叉出新会话（拷贝 seq<=N 前缀到新文件）
   mo --replay <file>      确定性验证：本地重放校验事件流（不调 API、不执行工具）
 选项：
+  --ui <m>           界面实现：line（默认）| tui（交互终端专用；-p/非 TTY 自动回退 line）
   --yes              所有工具自动放行（权限决策仍入 trace；与 --permission 互斥）
   --permission <m>   权限模式（M5）：ask（默认，逐次确认）| auto（白名单内放行）| edit-only（禁 shell，仅文件编辑）
   --sandbox <s>      系统级沙箱（M5）：none（默认）| seatbelt（macOS Seatbelt：工作区+/tmp 可写、网络禁、其余只读）
@@ -84,6 +87,14 @@ export function parseArgs(argv: string[]): CliArgs {
       case "--print":
         args.prompt = needValue(arg, rest);
         break;
+      case "--ui": {
+        const value = needValue(arg, rest);
+        if (value !== "tui" && value !== "line") {
+          throw new UnknownArgError(`--ui 只接受 tui | line（当前拿到：${value}）`);
+        }
+        args.ui = value;
+        break;
+      }
       case "--yes":
       case "-y":
         args.yes = true;

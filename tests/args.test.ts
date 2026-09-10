@@ -11,7 +11,7 @@ describe("parseArgs", () => {
   });
 
   it("带值 flag 缺值时明确报错，不静默当新会话启动（第五轮评审 F4）", () => {
-    for (const flag of ["-p", "--model", "--base-url", "--api-key", "--trace", "--resume", "--fork", "--at", "--replay"]) {
+    for (const flag of ["-p", "--model", "--base-url", "--api-key", "--trace", "--resume", "--fork", "--at", "--replay", "--ui"]) {
       expect(() => parseArgs([flag])).toThrow(UnknownArgError);
     }
   });
@@ -23,6 +23,12 @@ describe("parseArgs", () => {
 
   it("单横杠开头的值是合法参数值（-p 的 prompt 内容不受影响）", () => {
     expect(parseArgs(["-p", "-x"]).prompt).toBe("-x");
+  });
+
+  it("--ui 解析 tui/line，非法值报错", () => {
+    expect(parseArgs(["--ui", "tui"]).ui).toBe("tui");
+    expect(parseArgs(["--ui", "line"]).ui).toBe("line");
+    expect(() => parseArgs(["--ui", "web"])).toThrow(/--ui/);
   });
 
   it("--yes 设置 yes 为 true", () => {

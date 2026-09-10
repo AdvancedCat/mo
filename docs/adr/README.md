@@ -47,3 +47,4 @@ M0 设计冻结的 DoD 之一：将 0003–0007 全部评审为 Accepted。
 | [0006](0006-symmetric-provider-tool-abstraction.md) | Provider 与 Tool 对称抽象 | Accepted |
 | [0007](0007-permission-gate-before-tool-execution.md) | 每个工具执行前必过权限层 | Accepted |
 | [0008](0008-static-parse-boundary-of-command-allowlist.md) | 命令白名单的静态解析边界 | Accepted |
+| [0009](0009-tui-frontend-and-event-derived-view-model.md) | TUI 第二前端：前端驱动器与事件派生视图模型 | Accepted |
