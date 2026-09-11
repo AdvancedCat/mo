@@ -13,7 +13,7 @@
 - 内核：回合执行中接收新输入的语义（Pi 路线：Enter 注入工具间隙 = steering；Alt+Enter 排队 = follow-up，参考其 `app.message.followUp` / `app.message.dequeue`）
 - 事件流：回合中插入的 user 消息如何入流；`derive`（上下文投影）与 `replay`（校验投影）如何处理"回合中插入"——派生规则的单一实现要守住（验证三律 3）
 - TUI：排队消息的展示与取回（编辑器内排队 vs footer 列表）；行式前端的平价方案
-- 学习素材：pi 源码已 clone（`/Users/flame/Documents/code/github/pi`，monorepo，TUI 与 coding-agent 同仓），先精读其 steering/follow-up 的内核-前端分工再设计
+- 参照素材：pi 源码已 clone（`/Users/flame/Documents/code/github/pi`，monorepo，TUI 与 coding-agent 同仓），先精读其 steering/follow-up 的内核-前端分工再设计
 
 **Not-in-scope 草案**：多 agent 并行调度、回合抢占式打断（只做工具间隙注入）、Web/RPC 入口
 
@@ -48,7 +48,7 @@
 
 ## 方向四：终局收口——「复杂度归属」判断成文
 
-**动机**：学习工程的真正交付物是一份有数据支撑的判断：九个 ADR、八次 retro、方向二/三的实验矩阵收敛成一篇综合论述（哪些复杂度被证明属于 harness、哪些被 prompt 吸收、哪些随模型能力演进自然消失）。roadmap 北极星第 3 层（判断力）至今没有显式的产出物。
+**动机**：本项目的终局交付物是一份有数据支撑的判断：九个 ADR、八次 retro、方向二/三的实验矩阵收敛成一篇综合论述（哪些复杂度被证明属于 harness、哪些被 prompt 吸收、哪些随模型能力演进自然消失）。roadmap 北极星第 3 层（判断力）至今没有显式的产出物。
 
 **范围草案**：`docs/` 下成文（如 `docs/notes/complexity-placement.md`）；每条论断挂证据链（ADR 编号 / eval run / retro）；可与方向二/三合并为收口里程碑——矩阵实验跑完之日即判断成文之时。
 
@@ -56,9 +56,9 @@
 
 | 方向 | 不做的理由 |
 |---|---|
-| TUI 打磨（主题/鼠标/会话管理器） | UI 是外挂件，学习价值已被 M7 榨干；只由狗粮痛点拉动（如"是否切默认 UI"等真实使用数据再议） |
+| TUI 打磨（主题/鼠标/会话管理器） | UI 是外挂件，接缝验证目标已在 M7 兑现；只由狗粮痛点拉动（如"是否切默认 UI"等真实使用数据再议） |
 | Linux 沙箱（Landlock + seccomp） | 完整性项而非理解项，除非真的在 Linux 上狗粮 |
-| 往产品方向走 | roadmap 风险清单第一条；北极星重读 |
+| 大而全的产品功能面（市场 / 协作 / 云服务） | 主线是核心 harness 的产品级纵深；生态与入口类缺口按本文排序分期立项，由真实使用数据拉动 |
 
 ## 依赖与节奏
 

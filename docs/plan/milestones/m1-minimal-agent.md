@@ -64,7 +64,7 @@
 |---|---|---|---|
 | bash | pipe + marker，无 PTY | dsh：PTY + marker | 简化合理；交互命令防护换了个位置 |
 | chunk 落盘 | 不落（内存广播） | dsh：token 级落盘 | M1 按 ADR-0003 修正案推迟；M2 与流式恢复一起再评估 |
-| 流式解析 | 手写 fetch+SSE | dsh/pi：SDK 或手写 | 学习目的达成 |
+| 流式解析 | 手写 fetch+SSE | dsh/pi：SDK 或手写 | 目标达成 |
 | 工具执行 | 串行 | dsh：分组并行池 | 模型实际一发多 tool_use（T001 trace），串行执行无碍；M3 再上并行 |
 
 ### 接缝层报告（ADR-0005 要求）

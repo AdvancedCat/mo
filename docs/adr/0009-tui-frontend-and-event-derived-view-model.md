@@ -18,17 +18,17 @@ M7 决定引入 TUI。动手前必须先回答三个问题：渲染接口怎么�
    - `cli.ts` 退化为纯装配（解析参数 → 组内核 → `frontend.run()`），不再持有任何输入循环；
    - 主屏与临时备用屏共享同一个底层 Terminal，切换时只移交 input / resize 回调，不重复启动 / 停止终端；最终退出前先吸收晚到键盘协议响应，再恢复回显。
 3. **界面视图从事件流派生。** 新增纯函数构建器 `EventEnvelope[] → ViewModel`（消息块、工具调用状态、token 用量、权限状态、压缩水位），与 `derive.ts`（上下文投影）、`replay.ts`（校验投影）同构——界面是事件流的第三个派生视图。行式渲染改吃同一 ViewModel（外观不变），TUI 与行式共享同一数据源。
-4. **TUI 采用 pi-tui（现行包名 `@earendil-works/pi-tui`；原 `@mariozechner/pi-tui` 已由作者标记 deprecated，属于包名迁移而非技术路线变更），并选择行内式布局。** Pi 的实战路线证明它更适合常驻对话式 agent：差分渲染与 CSI 2026 同步输出降低闪烁；历史写入原生 scrollback，输入区 / footer 钉底，避免全屏接管后的滚动语义重构；组件接口保持 `render(width): string[]`、`handleInput`、`invalidate` 的显式数据流；`Focusable` 与零宽光标标记（APC 序列）把 CJK / IME 光标定位作为一等公民处理。工具全文查看不使用 main-screen overlay：pi-tui 会把 overlay 合成进主屏行缓冲，历史超过 viewport 时在部分终端（如 iTerm2）可能滚入 scrollback，关闭后无法清除；因此采用临时 alternate-screen 查看器，退出后恢复原主屏。这不是常驻全屏接管，日常会话仍是行内式 main screen。这与 mo 的学习目标一致：读得懂、改得动、能在真机上验证终端交互的深水区。
+4. **TUI 采用 pi-tui（现行包名 `@earendil-works/pi-tui`；原 `@mariozechner/pi-tui` 已由作者标记 deprecated，属于包名迁移而非技术路线变更），并选择行内式布局。** Pi 的实战路线证明它更适合常驻对话式 agent：差分渲染与 CSI 2026 同步输出降低闪烁；历史写入原生 scrollback，输入区 / footer 钉底，避免全屏接管后的滚动语义重构；组件接口保持 `render(width): string[]`、`handleInput`、`invalidate` 的显式数据流；`Focusable` 与零宽光标标记（APC 序列）把 CJK / IME 光标定位作为一等公民处理。工具全文查看不使用 main-screen overlay：pi-tui 会把 overlay 合成进主屏行缓冲，历史超过 viewport 时在部分终端（如 iTerm2）可能滚入 scrollback，关闭后无法清除；因此采用临时 alternate-screen 查看器，退出后恢复原主屏。这不是常驻全屏接管，日常会话仍是行内式 main screen。这与 mo 的选型标准一致：读得懂、改得动、能在真机上验证终端交互的深水区。
 5. **print 模式（-p）永不进 TUI。** eval 依赖 -p 的非交互路径，一行不变；非 TTY 环境由 mo 装配层在启动 TUI 前回退行式。pi-tui 自身的 Terminal 启动防护必须保持 fail-fast：若被绕过装配层直接初始化，应抛错而非挂死。
 6. **历史重建。** TUI 启动时（含 resume/fork）从 trace 重放事件构建完整会话视图——事件溯源红利的首次界面兑现。
 
 ## 备选方案
 
 - **最小替换**（TuiRenderer 直接实现现有 handle+ask，REPL 循环留在 cli.ts 加分支）：否决——输入所有权问题没有解决，cli.ts 会长出两套输入分支；resume 后界面只有新内容，浪费事件溯源最大红利；接口盲区被绕过而非补上。
-- **Ink（React）**：否决——Claude Code / Gemini CLI 的实际选型，生态与案例最成熟，适合以对标主流技术栈为第一目标的项目。但 React 驱动模型与依赖树较重；对 IME / CJK 光标、行内滚动、差分输出等终端底层问题的抽象层级较高，不利于 mo 当前的学习目标。pi-tui 反面提供了更小的源码面与更直接的终端交互实验空间。
-- **自研 ANSI 轻量 TUI**：否决——resize / 色彩兼容 / CJK 宽字符 / IME 光标 / 同步输出都是终端仿真的深坑，精力会被吸走；pi-tui 已经把这些坑产品化，直接采用比重复踩坑学习价值更高。
+- **Ink（React）**：否决——Claude Code / Gemini CLI 的实际选型，生态与案例最成熟，适合以对标主流技术栈为第一目标的项目。但 React 驱动模型与依赖树较重；对 IME / CJK 光标、行内滚动、差分输出等终端底层问题的抽象层级较高，不利于 mo 对这些底层行为的直接掌控与验证。pi-tui 反面提供了更小的源码面与更直接的终端交互实验空间。
+- **自研 ANSI 轻量 TUI**：否决——resize / 色彩兼容 / CJK 宽字符 / IME 光标 / 同步输出都是终端仿真的深坑，精力会被吸走；pi-tui 已经把这些坑产品化，直接采用比重复踩坑性价比更高。
 - **blessed / terminal-kit / clack**：否决——blessed 停维护多年；terminal-kit 生态小；clack 定位是一次性提示向导，不是持续刷新的对话式 TUI。
-- **维持行式不做 TUI**：否决——M7 的学习目标（接缝检验、派生视图复用、终端交互实战）只有真实第二前端才能逼出来；行式已到能力上限（截断、无历史、无状态呈现）。
+- **维持行式不做 TUI**：否决——M7 的目标（接缝检验、派生视图复用、终端交互实战）只有真实第二前端才能逼出来；行式已到能力上限（截断、无历史、无状态呈现）。
 
 ## 后果
 
@@ -37,7 +37,7 @@ M7 决定引入 TUI。动手前必须先回答三个问题：渲染接口怎么�
 - ✅ resume / fork 获得完整可视化历史——行式 UI 做不到的能力。
 - ✅ 行内式布局保留原生 scrollback 与终端复制习惯；输入区 / footer 必须实现 sticky-bottom，避免长输出把输入框顶出可视区。工具全文查看是瞬态 alternate screen，退出后不污染主屏 scrollback。
 - ✅ 终端生命周期的「同一语义只有一个实现」同样成立：多屏共享 Terminal 与一次性协议握手，避免把屏幕切换实现成重复 raw-mode / 协议协商。
-- ⚠️ pi-tui 生态与维护规模小于 Ink，版本演进可能更贴近 Pi 自身需求；接受理由是其源码小、行为透明、终端深水区能力现成，且本里程碑目标是理解与验证而非追求生产成熟度。
+- ⚠️ pi-tui 生态与维护规模小于 Ink，版本演进可能更贴近 Pi 自身需求；接受理由是其源码小、行为透明、终端深水区能力现成，且本里程碑优先接口正确性与可验证性，生产成熟度由后续迭代承担。
 - ⚠️ raw mode 下 Ctrl-C 不再天然走 SIGINT：三态语义（空闲退出 / 执行中中止 / 权限确认中拒绝且 fail-closed）必须显式实现并进平价验收。
 - ⚠️ 中文 IME / CJK 宽字符是硬验收风险：候选框跟随、光标定位与真机输入必须验证，不能只用 ASCII 键盘测试替代。
 - ⚠️ 行式渲染换数据源是纯重构但波及面不小（P1 阶段外观不变地切换），必须以全量测试 + mini-eval 护住。

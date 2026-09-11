@@ -15,7 +15,7 @@
 ## 2. Terminal-Bench 接入 = 薄适配（vendor 子集），不用 tbench harness
 
 - 挑经典格式任务（`task.yaml` + `Dockerfile` + `run-tests.sh` + `solution/`），vendor 进任务目录：`task.md` 从 task.yaml 的 instruction 提取（一字不改），`Dockerfile`/`tests`/`run-tests.sh` 原样保留，`task.json` 标 `runner: docker`，目录里 `SOURCE.md` 记上游 repo + commit + license。
-- 不装 terminal-bench Python 包、不写它的 agent adapter——mo 自己的 runner 直接编排 docker build/run，学习点在「容器化跑 agent 的 harness 形态」而非对接别人平台。
+- 不装 terminal-bench Python 包、不写它的 agent adapter——mo 自己的 runner 直接编排 docker build/run，重点在「容器化跑 agent 的 harness 形态」而非对接别人平台。
 - **容器内跑 mo 的依赖问题**：宿主 node_modules 是 darwin/arm64 二进制，不能挂载进 linux 容器。方案：构建 `mo-eval-base` 基础镜像（node:22 + `npm ci` 按仓库 package-lock 装依赖），任务镜像 FROM 它；mo 源码与 traces 目录以挂载方式注入（源码只读、traces 可写，trace 仍归档到宿主 `traces/`）。
 - 挑选原则（环境可行性 smoke 过才算数）：Dockerfile 自包含（不拉巨型依赖链）、run-tests.sh 不依赖外网、参考时长 ≤10 分钟。build 失败即换任务，不硬修上游。
 

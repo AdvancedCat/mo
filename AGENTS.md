@@ -1,6 +1,6 @@
 # mo — Agent 工作指引
 
-学习型 CodeAgent 项目（TypeScript）。目标不是产品，是摸透 agent harness 的工程实践——只求理解到位，不追求生产可用。
+mo 是一个从零构建、持续向产品级演进的 CodeAgent 项目（TypeScript）：对标业界主流实现，把 agent harness 的工程实践摸透，形成自己的判断。
 
 ## 动手前必读
 

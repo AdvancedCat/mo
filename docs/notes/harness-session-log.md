@@ -64,7 +64,7 @@
 | 结构 | 线性 seq 流 | 树（id/parentId） | 分支探索是硬需求时树免费；否则线性更简单 |
 | 粒度 | chunk 级（token 级 replay） | message 级 | chunk 级成本高但对调试流式中断/恢复必要 |
 | compaction 表达 | surfaceOp replace（投影替换） | compaction entry + 截断投影 | 本质相同：日志永不改，投影变 |
-| 版本策略 | 不符即拒（预览期） | v1→v3 迁移链 | mo 学习项目选「拒 + 重来」更符合学习目标 |
+| 版本策略 | 不符即拒（预览期） | v1→v3 迁移链 | mo 选「拒 + 重来」：schema 稳定期引入迁移链是过度设计 |
 | fork | turn 边界截断成新 seed | 拷贝分支前缀到新文件 | 都不改原文件；mo 用 pi 式更简单 |
 | 损坏容忍 | torn-tail 修复 | 未提及 | M2 恢复能力的必修课 |
 

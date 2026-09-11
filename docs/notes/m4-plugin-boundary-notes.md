@@ -17,7 +17,7 @@
 
 dsh 的两层组合：profile（启动形态，web/headless 叠在 dsh-base 上，profile→bundles→patch 逐层覆盖）+ agent preset（会话形态，YAML 一份一个，`{minimal, standard, code, cordis}`）。其 `minimal` 自述 "a fixed-prompt, two-tool coding-agent composition"——**bash + str_replace_editor + 锁定 prompt**，与 mo 的 minimal 形态（同为这两工具 + v1 提示词）独立收敛到同一点。这不是巧合：两个工具是「能完成大部分真实任务的最小充分集」的业界经验值（SWE-agent ACI 实验的结论也在这个方向）。
 
-差异：dsh 的 preset 引用插件树节点（注册机制运行时可用，全仓 ~50 包），mo 的 preset 只引用名字（注册机制只在装配期存在，全仓单包）。dsh 的复杂度是「把组合当产品能力」的必然成本——mo 的北极星是学习，组合机制做到「能证明边界正确」即止。
+差异：dsh 的 preset 引用插件树节点（注册机制运行时可用，全仓 ~50 包），mo 的 preset 只引用名字（注册机制只在装配期存在，全仓单包）。dsh 的复杂度是「把组合当产品能力」的必然成本——mo 的北极星是把复杂度放对地方，组合机制做到「能证明边界正确」即止。
 
 ### pi-mono（Mario Zechner）
 
@@ -29,7 +29,7 @@ dsh 的两层组合：profile（启动形态，web/headless 叠在 dsh-base 上�
 
 settings.json（多级：user/project/local）+ 插件市场（marketplace）+ skills 目录自动发现 + MCP 服务器注册。组合是**产品能力**：面向百万用户的长尾需求，动态发现与市场是必经之路。
 
-mo 对应关系与不做清单：settings 层级 ≈ 我们的 CLI/env/.env（够用）；skills 自动发现 ≈ Not-in-scope 的自动发现；MCP ≈ provider/tool 对称抽象已覆盖同一思想（ADR-0006）；插件市场 ≈ 明确不做。**M4 的 Not-in-scope 每一条都对应 Claude Code 里一个真实存在的子系统**——它们是产品规模的答案，不是学习项目的答案。
+mo 对应关系与不做清单：settings 层级 ≈ 我们的 CLI/env/.env（够用）；skills 自动发现 ≈ Not-in-scope 的自动发现；MCP ≈ provider/tool 对称抽象已覆盖同一思想（ADR-0006）；插件市场 ≈ 明确不做。**M4 的 Not-in-scope 每一条都对应 Claude Code 里一个真实存在的子系统**——它们是产品规模的答案，不回应本项目的核心问题（复杂度归属）。
 
 ## 差异与理由汇总
 
@@ -37,7 +37,7 @@ mo 对应关系与不做清单：settings 层级 ≈ 我们的 CLI/env/.env（�
 |---|---|---|---|
 | 声明形态 | preset = 纯数据（JSON 可表达） | dsh YAML 引用插件树；pi 无；CC settings.json | 数据与代码分离让「形态」可落 trace 快照、可 diff、可校验 |
 | 加载时机 | 装配期 import 显式路径 | dsh 运行时注册表；CC 自动发现+市场 | 热插拔的复杂度只有产品化才回本；装配期加载已满足 DoD 2 |
-| 插件粒度 | 单文件单契约 | dsh 包生态；CC plugin=skills+commands+MCP 打包 | 学习目标是「边界在哪」，不是生态 |
+| 插件粒度 | 单文件单契约 | dsh 包生态；CC plugin=skills+commands+MCP 打包 | 目标是「边界在哪」，不是生态 |
 | 恢复语义 | preset 快照入 session/start，resume 沿用/拒绝 | （未见业界把工具集清单作为会话绑定项校验） | M2 恢复清单纪律的自然延伸；dsh/CC 的会话续写不强调工具集一致性 |
 | 提示词与形态绑定 | preset 声明 v1/v2 变体 | dsh minimal 锁 prompt（complete: true）；CC 按模式裁剪系统提示词 | 指引不存在的工具诱导无效调用——与 dsh 收敛 |
 

@@ -1,7 +1,7 @@
 # 系统提示词 v1 → v2 差异笔记（M3）
 
 - 日期：2026-08-23
-- 问题：M3 工具集从 2 个扩到 6 个（bash、str_replace_editor + glob、grep、todo_write、agent），提示词需随工具集重写；沉淀两版差异作为「提示词随工具集演化」的学习记录。
+- 问题：M3 工具集从 2 个扩到 6 个（bash、str_replace_editor + glob、grep、todo_write、agent），提示词需随工具集重写；沉淀两版差异，作为提示词随工具集演化的记录。
 
 ## 变了什么
 
@@ -9,7 +9,7 @@
 |---|---|---|---|
 | 搜索 | 无专门指引（bash 兜底） | glob/grep 优先于 bash find/grep 管道 | 结构化参数（glob 过滤、path、head_limit）能精确收窄；工具层自动忽略 node_modules；截断文案教收窄。bash 管道仍保留为「工具表达不了的搜索」的出口 |
 | 大范围探索 | 无 | agent 工具：独立上下文只回传报告 | 主上下文只进摘要（M3 DoD 2 的行为前提）；明确「一两次 grep 就够的别派子 agent」与「任务必须自包含」两个边界 |
-| 任务管理 | 明确不做（M1 保持小） | todo_write：3+ 步任务、单项 in_progress、完成即更新 | 对齐 Claude Code TodoWrite 实践；M3 学习目标之一是观察元工具对长任务行为的影响 |
+| 任务管理 | 明确不做（M1 保持小） | todo_write：3+ 步任务、单项 in_progress、完成即更新 | 对齐 Claude Code TodoWrite 实践；M3 的目标之一是观察元工具对长任务行为的影响 |
 | 文件头注释 | 「任务管理类约束不做」 | 删除该句，新增「v2 新增三条各回答为什么不是另一种做法」 | 约束已过期；新增的原则是提示词条目要给理由 |
 
 ## 没变什么（同样重要）

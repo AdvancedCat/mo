@@ -33,7 +33,7 @@ Codex 的 workspace-write 正是 Seatbelt profile 实现（macOS），mo 复刻�
 
 1. **subpath 不解析符号链接**：`/tmp` 是 `/private/tmp` 的链接，profile 里写 `/tmp/xxx` 的 allow/deny 全部失配（表现为「明明 allow 了还是 Operation not permitted」「明明 deny 了还是读得到」）。修法：profile 生成时全部 realpath（`src/permissions/seatbelt.ts` 的 `realPath`）。Codex 源码同样在生成前做 canonicalize——不是我们独有的坑。
 2. **`(deny file-write*)` 连 `/dev/null` 都禁**：shell 重定向标配，全局写禁会让最普通的命令报错。必须显式 `(allow file-write-data (literal "/dev/null"))`（stderr/stdout 同理）。教训：默认 deny 的白名单模式里，「无害且必备」的设备文件是白名单的第一批成员。
-3. **sandbox-exec 已 deprecated 但仍可用**：Apple 2016 年起标记 deprecated，Codex 也明知故犯（无官方替代：Endpoint Security 框架需要 entitlement + 特权 helper）。学习项目的取舍一致：用它，记录边界，不追新。
+3. **sandbox-exec 已 deprecated 但仍可用**：Apple 2016 年起标记 deprecated，Codex 也明知故犯（无官方替代：Endpoint Security 框架需要 entitlement + 特权 helper）。mo 的取舍一致：用它，记录边界，不追新。
 
 另一个架构差异：Codex 对**每条命令**独立套 `sandbox-exec`（它是逐命令执行模型）；mo 的 bash 是**长驻 shell**，把 sandbox-exec 套在 shell 进程外层一次，会话内所有命令（含子进程）自动受限——语义等价（Seatbelt 限制随进程树继承），实现更简（marker 协议走 stdout 不受影响）。
 
