@@ -14,3 +14,11 @@ traces/
 !.env.example
 
 .DS_Store
+
+docs/local
+
+# VS Code：默认忽略本地杂物，仅保留共享配置
+.vscode/*
+!.vscode/launch.json
+!.vscode/settings.json
+!.vscode/tasks.json

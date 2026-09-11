@@ -1,0 +1,61 @@
+{
+  // 调试配置：tsx 透传 --inspect-brk 给 node，VS Code JS debugger 直接可用。
+  // 交互式 REPL 必须走 integratedTerminal——调试控制台不支持 stdin。
+  // API 凭证无需在此配置：cli.ts 启动时自行加载仓库根 .env（MO_API_KEY / MO_BASE_URL / MO_MODEL）。
+  "version": "0.2.0",
+  "inputs": [
+    {
+      "id": "prompt",
+      "type": "promptString",
+      "description": "一次性任务的 prompt（传给 -p）"
+    },
+    {
+      "id": "traceFile",
+      "type": "promptString",
+      "description": "要重放的 trace 文件路径（传给 --replay，相对仓库根）"
+    }
+  ],
+  "configurations": [
+    {
+      "name": "mo: 交互式 REPL",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/tsx",
+      "args": ["src/cli.ts"],
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**", "**/node_modules/**"]
+    },
+    {
+      "name": "mo: -p 一次性执行",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/tsx",
+      "args": ["src/cli.ts", "-p", "${input:prompt}"],
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**", "**/node_modules/**"]
+    },
+    {
+      // 确定性本地重放：不调 API、不执行工具，最适合断点调试事件流处理逻辑
+      "name": "mo: --replay 本地验证",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/tsx",
+      "args": ["src/cli.ts", "--replay", "${input:traceFile}"],
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**", "**/node_modules/**"]
+    },
+    {
+      "name": "Vitest: 当前打开的测试文件",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/vitest",
+      "args": ["run", "${relativeFile}"],
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**", "**/node_modules/**"]
+    }
+  ]
+}
