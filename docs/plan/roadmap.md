@@ -36,6 +36,8 @@
 
 spec 细则见 `milestones/` 下各文件（每个都含显式 Not-in-scope）。
 
+M8 及以后的候选方向（交互语义 / 多 provider / eval 实验矩阵 / 终局收口）见 [future-directions.md](future-directions.md)（草案，确认后立项）。
+
 ## 贯穿性纪律
 
 1. **评估从 M1 就开始**：维护 5 个固定 mini-eval 任务，每个里程碑收尾必跑。没有它，任何改动都无法证明是进步还是退步。
