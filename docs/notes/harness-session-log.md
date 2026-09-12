@@ -74,4 +74,55 @@
 2. **M1 从线性 JSONL + message 级粒度起步**；chunk 级与流式恢复（M2 话题）绑定再评估。zstd/packed 行是优化，不做。
 3. **compaction 语义学两家任一**：「日志 append-only 不改，投影层替换/截断」是不变量；mo M2 采用 pi 式 compaction entry（一个专门的日志事件 + 投影时截断），比 dsh 的 surfaceOp 少一个信封字段。
 4. **fork 用 pi 式文件拷贝**：新文件 + header 记 `parentSession` + 前缀复制；不预先上树形结构。
-5. **torn-tail 修复记入 M2 待办**：append-only 日志被进程死亡打断是必然事件，加载时校验尾行完整性。
+5. **torn-tail 修复记入 M2 待办**：append-only 日志被进程死亡打断是必然事件，加载时校验尾行完整性。（已落地，见 src/core/event-log.ts readEventFileTolerant）
+
+## 五、增补（2026-09-12）：pi 当前文档的增量参考点
+
+对照 pi 当前 `docs/session-format.md`（较 §二 调研时更新：compaction 新增 retainedTail、
+明确 custom/custom_message/label/session_info 条目、usage 全量入账等）与 mo M1–M6 现状，
+§四 结论不变；本轮新增参考点如下。
+
+### 近中期值得吸收
+
+1. **tool/result 增加 `details` 通道**（工具私有元数据，不进模型上下文）：
+   pi 的 `ToolResultMessage.details` 同时承载渲染元数据与有状态工具的状态持久化
+   （todo.ts 范式：每次执行把全量状态写进 details，恢复/分支导航时按当前分支重放
+   toolResult 即得该历史点正确的状态）。mo 现状 `ToolResultData` 无此字段，工具状态
+   恢复只有 `state/reset`——那是「状态已丢失」的降级声明而非恢复机制（bash 冷 shell、
+   viewedFiles 清空，实际是丢弃）。落点：加可选 `details`（加法不 bump v），语义定为
+   「不进投影，仅供渲染/审计/状态重建」；derive 已 default-跳过，天然兼容。这是 M4
+   插件化后工具带状态的通用地基，避免每个插件各造一套持久化。
+2. **usage 记账口径补全**：pi 的 Usage 含 cacheRead/cacheWrite token 与五项 cost 拆分；
+   嵌套 LLM 调用（工具内嵌套、compaction 摘要生成）的 usage 全部入会话总计
+   （挂 toolResult.usage / CompactionEntry.usage）。mo 缺口：TokenUsage 无缓存维度；
+   compaction/end 未记录摘要生成 usage（会话成本系统性低估；subagent/end 已入流，不受影响）。
+   落点：TokenUsage 补 cache 字段（anthropic-compat 端点有 cache_creation/cache_read 输入）、
+   compaction/end 增补 usage。与 M6 评估口径完整性直接相关。
+
+### 路标（记下不动手）
+
+3. **compaction 检查点自包含**（pi 的 retainedTail）：新格式 compaction entry 内联保留区
+   消息物化（`retainedTail: AgentMessage[]`），重建上下文不必再走压缩点之前的旧条目；
+   旧文件按 firstKeptEntryId 回退兼容——加法演进的范本。mo 的 `{summary, cutSeq}` 投影
+   替换功能等价，但检查点不自包含：恢复必须全文件加载并全扫找最后一次压缩，日志旧前缀
+   永远不可归档。trace 规模成为问题时，按加法演进给 compaction/end 增补物化快照。
+4. **「存在性 × 模型可见性」的通用通道**：pi 有三种正交组合条目——custom（存在不可见）、
+   custom_message（存在可见）、bashExecution+excludeFromContext（存在、可见性可选）。
+   mo 的 context/inject 与 state/reset 已体现该正交但只是特例。若做 pi 式事件钩子扩展，
+   日志侧需预留 custom 类事件类型。
+5. **thinking 块持久化**：pi 的 assistant 消息存 ThinkingContent。mo M1 明确忽略 thinking；
+   接 reasoning 模型时应入日志（replay 复现只吃输入不受影响，审计/观测需要）。
+6. **会话文件按 cwd 分目录**（pi `sessions/--<path>--/<ts>_<uuid>.jsonl`）：
+   「列出本项目会话」免费。mo traces/ 平铺；产品化 resume 列表时的最便宜方案。
+7. **版本策略边界写明**：pi v3 把字段重命名（hookMessage→custom）也当结构变更走迁移链——
+   印证「加法不 bump」的边界：新增类型/新增可选字段免 bump，**重命名/删除既有字段 = bump**。
+8. **分支探索路标**：pi 的 branch_summary——切分支不是简单换 leaf，被放弃分支经 LLM 摘要
+   挂到公共祖先、新分支以摘要继承上下文。若未来做树/分支，这是必抄设计，否则切分支即丢上下文。
+
+### 已确认对齐或更优（不动）
+
+- mo 更优：session/start 含 systemPrompt 全文/baseUrl/preset 工具集快照（pi header 只有 cwd）；
+  sourceEventSeqs 因果链（pi 无等价物）；torn-tail 字节级修复（pi 未提及）。
+- 语义等价：stopReason 终态保证（pi「pending 不落盘」↔ mo turn/end reason + inputError）；
+  fork 血统 mo 更细（forkedFromSessionId + atSeq vs pi 的 parentSession）。
+- 维持原决策：线性流 vs 树、版本「拒 + 重来」、fork 文件拷贝、message 级粒度（§三/§四）。
