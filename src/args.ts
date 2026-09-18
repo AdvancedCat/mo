@@ -32,7 +32,7 @@ export interface CliArgs {
 
 const DEFAULT_MODEL = "glm-5.3";
 
-export const USAGE = `mo — minimal coding agent（学习项目）
+export const USAGE = `mo — minimal coding agent
 
 用法：
   mo                 交互式 REPL（/exit 或 Ctrl-D 退出；Ctrl-C 中止当前回合）
