@@ -22,6 +22,7 @@ ADR 的低门槛版：不够格进 ADR 的一般性结论（特性设计、技�
 
 | 日期 | 结论 | 影响 |
 |---|---|---|
+| 2026-12-17 | [文件工具路径契约：单一解析入口 `resolveToolPath`/`displayToolPath` + cwd 视角输出路径；修 glob/grep 绝对路径失效与不可用输出](2026-12-17-tool-path-contract.md) | src/tools/path.ts（新增）、glob/grep/str-replace-editor、三个测试文件 |
 | 2026-08-27 | [开源准备：MIT 许可证、eval 产出路径相对化、git 历史重写（邮箱 noreply + 路径脱敏）、引用声明](2026-08-27-open-source-prep.md) | LICENSE、package.json、run-eval.sh、runs/ 15 文件、README、全历史与 tag |
 | 2026-08-27 | [M6 评审轮采纳（终审）：验收器防篡改重拷 + T020 考卷哈希钉死 + compare SKIP 语义实现 + 文档三笔误；docker 路线与 watchdog 孤儿化记录在案](2026-08-27-m6-review-adoption.md) | run-eval.sh、compare-runs.mjs、eval-metrics.py、T020 verify、eval README/m6-baseline |
 | 2026-08-27 | [M6 ③ TB 接入形态变更：容器路线挂起（registry 断流实测）→ host 翻译 ×4（五条机械替换规则）；容器代码保留](2026-08-27-m6-tb-host-adaptation.md) | TB001–TB004、run-eval-docker.sh、pip --user 预装清单 |
