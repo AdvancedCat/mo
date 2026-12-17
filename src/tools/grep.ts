@@ -7,8 +7,8 @@
  * 默认 100）+ 共享截断，超限教模型收窄而不是吞结果。
  */
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { globToRegExp } from "./glob.ts";
+import { displayToolPath, resolveToolPath } from "./path.ts";
 import { truncateMiddle } from "./truncate.ts";
 import { walkFiles } from "./walk.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
@@ -25,12 +25,12 @@ export interface GrepToolOptions {
 
 export class GrepTool implements Tool {
   readonly name = "grep";
-  readonly description = `Search file contents with a regular expression, returning matching lines as \`path:lineNumber:line\`. Read-only; node_modules, .git and traces are always skipped.
+  readonly description = `Search file contents with a regular expression, returning matching lines as \`path:lineNumber:line\`. Matched paths are relative to the working directory (absolute when the search root lies outside it), so you can pass them straight to str_replace_editor view. Read-only; node_modules, .git and traces are always skipped.
 
 Usage notes:
 - \`pattern\` is a JavaScript regular expression; invalid syntax is reported so you can fix it.
 - Optional \`glob\` filters which files are searched (e.g. \`*.ts\`; patterns without a slash match at any depth). Use it to cut noise before it matches.
-- Optional \`path\` narrows the search to a subdirectory. Optional \`head_limit\` (default ${DEFAULT_HEAD_LIMIT}) caps output lines.
+- Optional \`path\` narrows the search to a subdirectory or single file — absolute, or relative to the working directory. Optional \`head_limit\` (default ${DEFAULT_HEAD_LIMIT}) caps output lines.
 - Binary files and files larger than 2 MB are skipped. Use this to find where something is defined or used, then view the file with str_replace_editor.
 - When output is capped, narrow with a more specific pattern, a glob filter, a path, or a lower head_limit — do not re-run the same search.`;
 
@@ -43,7 +43,7 @@ Usage notes:
       },
       path: {
         type: "string",
-        description: "Directory (or single file) to search. Defaults to the session working directory.",
+        description: "Directory or single file to search — absolute, or relative to the session working directory. Defaults to the working directory.",
       },
       glob: {
         type: "string",
@@ -92,7 +92,7 @@ Usage notes:
       : null;
 
     const base = typeof input.path === "string" && input.path.trim().length > 0 ? input.path : ".";
-    const target = join(this.cwd, base);
+    const target = resolveToolPath(this.cwd, base);
 
     const lines: string[] = [];
     let searched = 0;
@@ -102,7 +102,9 @@ Usage notes:
       return lines.length < headLimit; // 收够了提前止损
     };
     const searchFile = (absPath: string, relPath: string): boolean => {
+      // glob 过滤按「相对搜索根」的路径判断（`*.ts` 的直觉语义）；输出按 cwd 视角（可直接复用）
       if (globFilter && !globFilter.test(relPath)) return true;
+      const display = displayToolPath(this.cwd, absPath);
       let content: string;
       try {
         if (statSync(absPath).size > MAX_FILE_BYTES) return true; // 大文件跳过，不计数为错误
@@ -115,7 +117,7 @@ Usage notes:
       const rows = content.split("\n");
       for (let i = 0; i < rows.length; i++) {
         if (re.test(rows[i] ?? "")) {
-          if (!push(`${relPath}:${i + 1}:${rows[i]}`)) return false;
+          if (!push(`${display}:${i + 1}:${rows[i]}`)) return false;
         }
       }
       return true;
