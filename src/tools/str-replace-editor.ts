@@ -7,7 +7,8 @@
  * 多匹配列行号要求补上下文——错误消息就是给模型的接口文档。
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname } from "node:path";
+import { resolveToolPath } from "./path.ts";
 import type { Tool, ToolOutput } from "./types.ts";
 
 /** view 默认/单次上限（行）——对齐 Claude Code Read 的 2000 */
@@ -69,7 +70,7 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     if (typeof command !== "string") return this.usage("command must be a string");
     if (!path) return this.usage("`path` is required");
 
-    const abs = this.resolvePath(path);
+    const abs = resolveToolPath(this.cwd, path);
     switch (command) {
       case "view":
         return this.view(abs, input);
@@ -218,10 +219,6 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
       return { content: `Failed to write ${abs}: ${String(err)}`, isError: true };
     }
     return { content: `Replaced 1 occurrence in ${abs}.` };
-  }
-
-  private resolvePath(path: string): string {
-    return isAbsolute(path) ? path : resolve(this.cwd, path);
   }
 
   private usage(message: string): ToolOutput {

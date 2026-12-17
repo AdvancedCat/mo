@@ -5,8 +5,8 @@
  * 支持 `**`（跨目录）/ `*`（单段）/ `?`（单字符）；默认忽略 node_modules /
  * .git / traces。结果条数有上限——超限教模型收窄 pattern，而不是吞掉结果。
  */
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { statSync } from "node:fs";
+import { displayToolPath, resolveToolPath } from "./path.ts";
 import { truncateMiddle } from "./truncate.ts";
 import { walkFiles } from "./walk.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
@@ -52,10 +52,11 @@ export interface GlobToolOptions {
 
 export class GlobTool implements Tool {
   readonly name = "glob";
-  readonly description = `Fast file pattern matching tool. Returns file paths (not contents) matching a glob pattern, relative to the search path, sorted, capped at ${MAX_RESULTS} results.
+  readonly description = `Fast file pattern matching tool. Returns file paths (not contents) matching a glob pattern, sorted, capped at ${MAX_RESULTS} results. Paths are relative to the working directory, or absolute when the search root lies outside it.
 
 Usage notes:
-- Pattern syntax: \`**\` matches across directory separators (e.g. \`**/*.ts\` finds .ts files at any depth), \`*\` matches within one path segment, \`?\` matches one character.
+- Pattern syntax: \`**\` matches across directory separators (e.g. \`**/*.ts\` finds .ts files at any depth), \`*\` matches within one path segment, \`?\` matches one character. The pattern is matched against paths relative to \`path\`.
+- \`path\` accepts an absolute or working-directory-relative directory.
 - node_modules, .git and traces directories are always skipped.
 - Use this to locate files by name; use grep to search file contents; then view the relevant files with str_replace_editor.
 - If results are truncated, make the pattern more specific (extension, directory prefix, deeper path).`;
@@ -69,7 +70,7 @@ Usage notes:
       },
       path: {
         type: "string",
-        description: "Directory to search in. Relative paths resolve against the session working directory. Defaults to it.",
+        description: "Directory to search in — absolute, or relative to the session working directory. Defaults to the working directory.",
       },
     },
     required: ["pattern"],
@@ -87,20 +88,22 @@ Usage notes:
       return { content: "Invalid input: `pattern` must be a non-empty string.", isError: true };
     }
     const base = typeof input.path === "string" && input.path.trim().length > 0 ? input.path : ".";
-    const root = join(this.cwd, base);
+    const root = resolveToolPath(this.cwd, base);
 
-    let rootOk: boolean;
+    // 错误要分类：不存在/不可读 ≠ 不是目录（后者模型该换 path，不是换 pattern）
+    let isDir: boolean;
     try {
-      rootOk = readdirSync(root, { withFileTypes: true }).every((e) => e.name !== undefined);
+      isDir = statSync(root).isDirectory();
     } catch {
       return { content: `Search path does not exist or is not readable: ${base}`, isError: true };
     }
-    if (!rootOk) return { content: `Search path is not a directory: ${base}`, isError: true };
+    if (!isDir) return { content: `Search path is not a directory: ${base}`, isError: true };
 
     const re = globToRegExp(pattern);
     const results: string[] = [];
-    const { capped: visitCapped } = walkFiles(root, (_abs, relPath) => {
-      if (re.test(relPath)) results.push(relPath);
+    const { capped: visitCapped } = walkFiles(root, (absPath, relPath) => {
+      // 匹配用「相对搜索根」的路径（pattern 的直觉语义），输出用 cwd 视角的路径（可直接复用）
+      if (re.test(relPath)) results.push(displayToolPath(this.cwd, absPath));
       return results.length < MAX_RESULTS; // 收够了就提前止损
     });
     results.sort();

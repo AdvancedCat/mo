@@ -84,6 +84,45 @@ describe("GrepTool", () => {
     }
   });
 
+  it("path 为子目录时输出 cwd 相对路径（可直接喂给 view）", async () => {
+    const dir = setupFixture();
+    try {
+      const out = await new GrepTool({ cwd: dir }).invoke({ pattern: "alpha", path: "src" });
+      expect(out.isError).toBeUndefined();
+      const lines = out.content.split("\n");
+      expect(lines).toContain("src/a.ts:1:const alpha = 1;");
+      // 不是相对搜索根的 `a.ts:1:` 形式
+      expect(lines).not.toContain("a.ts:1:const alpha = 1;");
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it("绝对路径搜索根可用：cwd 内输出相对路径，cwd 外输出绝对路径", async () => {
+    const dir = setupFixture();
+    const outside = mkdtempSync(join(tmpdir(), "mo-grep-out-"));
+    try {
+      mkdirSync(join(outside, "pkg"), { recursive: true });
+      writeFileSync(join(outside, "pkg", "a.ts"), "const alpha = 7;\n");
+      const tool = new GrepTool({ cwd: dir });
+
+      const inside = await tool.invoke({ pattern: "alpha", path: join(dir, "src") });
+      expect(inside.isError).toBeUndefined();
+      expect(inside.content.split("\n")).toContain("src/a.ts:1:const alpha = 1;");
+
+      const outer = await tool.invoke({ pattern: "alpha", path: outside });
+      expect(outer.isError).toBeUndefined();
+      expect(outer.content.trim()).toBe(`${join(outside, "pkg", "a.ts")}:1:const alpha = 7;`);
+
+      const outerFile = await tool.invoke({ pattern: "alpha", path: join(outside, "pkg", "a.ts") });
+      expect(outerFile.isError).toBeUndefined();
+      expect(outerFile.content.trim()).toBe(`${join(outside, "pkg", "a.ts")}:1:const alpha = 7;`);
+    } finally {
+      cleanup(dir);
+      cleanup(outside);
+    }
+  });
+
   it("head_limit 截断输出并教收窄", async () => {
     const dir = setupFixture();
     try {

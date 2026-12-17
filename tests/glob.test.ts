@@ -105,11 +105,53 @@ describe("GlobTool", () => {
       const tool = new GlobTool({ cwd: dir });
       const missing = await tool.invoke({ pattern: "**/*.ts", path: "no-such-dir" });
       expect(missing.isError).toBe(true);
+      // 输出按 cwd 视角：子目录搜索根的结果带上子目录前缀，可直接喂给 view
       const scoped = await tool.invoke({ pattern: "*.ts", path: "src" });
-      expect(scoped.content.trim()).toBe("index.ts");
+      expect(scoped.content.trim()).toBe("src/index.ts");
     } finally {
       const { rmSync } = await import("node:fs");
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("path 指向普通文件时报「不是目录」，不误报「不存在」", async () => {
+    const dir = setupFixture();
+    try {
+      const tool = new GlobTool({ cwd: dir });
+      const out = await tool.invoke({ pattern: "**/*.ts", path: "src/index.ts" });
+      expect(out.isError).toBe(true);
+      expect(out.content).toContain("is not a directory");
+      expect(out.content).not.toContain("does not exist");
+    } finally {
+      const { rmSync } = await import("node:fs");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("绝对路径搜索根可用：cwd 内输出相对路径，cwd 外输出绝对路径", async () => {
+    const dir = setupFixture();
+    const outside = mkdtempSync(join(tmpdir(), "mo-glob-out-"));
+    try {
+      mkdirSync(join(outside, "pkg"), { recursive: true });
+      writeFileSync(join(outside, "pkg", "a.ts"), "x");
+      const tool = new GlobTool({ cwd: dir });
+
+      const inside = await tool.invoke({ pattern: "**/*.ts", path: join(dir, "src") });
+      expect(inside.isError).toBeUndefined();
+      expect(inside.content.split("\n")).toEqual([
+        "src/core/loop.ts",
+        "src/core/types.ts",
+        "src/index.ts",
+        "src/tools/bash.ts",
+      ]);
+
+      const outer = await tool.invoke({ pattern: "**/*.ts", path: outside });
+      expect(outer.isError).toBeUndefined();
+      expect(outer.content.trim()).toBe(join(outside, "pkg", "a.ts"));
+    } finally {
+      const { rmSync } = await import("node:fs");
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
     }
   });
 
