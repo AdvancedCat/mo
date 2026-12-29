@@ -3,10 +3,14 @@
  * 危险命令（DoD 1 五类样例）在 danger-commands.test.ts 单独钉死。
  */
 import { describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
 import { evaluateCall } from "../src/permissions/policy.ts";
 import { containsSensitivePath, isSensitivePath, isWithinWorkspace } from "../src/permissions/rules.ts";
 
 const ctx = { cwd: "/work/repo", home: "/home/u" };
+/** 文件工具走 resolveToolPath（node:path.resolve），按宿主平台构造绝对基准以兼容原生 Windows */
+const toolCtx = { cwd: resolve("/work/repo"), home: resolve("/home/u") };
+const isPosix = process.platform !== "win32";
 const bash = (command: string) => evaluateCall("bash", { command }, ctx);
 
 describe("只读白名单（allow）", () => {
@@ -160,48 +164,72 @@ describe("非 bash 工具类别", () => {
 
   it("文件工具访问敏感路径：读降 ask（对齐 F3），写直接 deny", () => {
     // glob / grep 指向敏感绝对路径或相对越界敏感路径 → ask:sensitive-read
-    expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/.ssh" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-    expect(evaluateCall("grep", { pattern: ".", path: "/home/u/.ssh/id_rsa" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-    expect(evaluateCall("grep", { pattern: ".", path: "/etc/passwd" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-    expect(evaluateCall("grep", { pattern: ".", path: "../../etc/hosts" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-
-    // str_replace_editor 读敏感路径 → ask；写敏感路径 → deny
-    expect(evaluateCall("str_replace_editor", { command: "view", path: "/home/u/.ssh/id_rsa" }, ctx)).toEqual({
+    expect(evaluateCall("glob", { pattern: "**/*", path: join(toolCtx.home, ".ssh") }, toolCtx)).toEqual({
       kind: "ask",
       ruleId: "ask:sensitive-read",
     });
-    expect(evaluateCall("str_replace_editor", { command: "create", path: "/home/u/.ssh/authorized_keys" }, ctx)).toMatchObject({
+    expect(evaluateCall("grep", { pattern: ".", path: join(toolCtx.home, ".ssh", "id_rsa") }, toolCtx)).toEqual({
+      kind: "ask",
+      ruleId: "ask:sensitive-read",
+    });
+    if (isPosix) {
+      expect(evaluateCall("grep", { pattern: ".", path: "/etc/passwd" }, toolCtx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+      expect(evaluateCall("grep", { pattern: ".", path: "../../etc/hosts" }, toolCtx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    } else {
+      // Windows 上也直接验证 POSIX 系统前缀规则不受回归
+      expect(isSensitivePath("/etc/passwd", "/work/repo", "/home/u")).toBe(true);
+    }
+
+    // str_replace_editor 读敏感路径 → ask；写敏感路径 → deny
+    expect(evaluateCall("str_replace_editor", { command: "view", path: join(toolCtx.home, ".ssh", "id_rsa") }, toolCtx)).toEqual({
+      kind: "ask",
+      ruleId: "ask:sensitive-read",
+    });
+    expect(evaluateCall("str_replace_editor", { command: "create", path: join(toolCtx.home, ".ssh", "authorized_keys") }, toolCtx)).toMatchObject({
       kind: "deny",
       ruleId: "danger:write-sensitive-path",
     });
-    expect(evaluateCall("str_replace_editor", { command: "str_replace", path: "/etc/hosts" }, ctx)).toMatchObject({
-      kind: "deny",
-      ruleId: "danger:write-sensitive-path",
-    });
+    if (isPosix) {
+      expect(evaluateCall("str_replace_editor", { command: "str_replace", path: "/etc/hosts" }, toolCtx)).toMatchObject({
+        kind: "deny",
+        ruleId: "danger:write-sensitive-path",
+      });
+    }
 
     // 非敏感路径（工作区内或普通临时目录）保持 allow
-    expect(evaluateCall("grep", { pattern: "x", path: "/tmp/other" }, ctx)).toEqual({ kind: "allow", ruleId: "allowlist:readonly-tool" });
-    expect(evaluateCall("str_replace_editor", { command: "str_replace", path: "src/index.ts" }, ctx)).toEqual({
+    expect(evaluateCall("grep", { pattern: "x", path: resolve("/tmp/other") }, toolCtx)).toEqual({
+      kind: "allow",
+      ruleId: "allowlist:readonly-tool",
+    });
+    expect(evaluateCall("str_replace_editor", { command: "str_replace", path: "src/index.ts" }, toolCtx)).toEqual({
       kind: "allow",
       ruleId: "allowlist:editor-tool",
     });
   });
 
   it("目录搜索根是敏感路径的祖先（如 home 或 /）时降为 ask（防遍历进入 ~/.ssh 等）", () => {
-    expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-    expect(evaluateCall("grep", { pattern: "BEGIN", path: "/home/u" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-    expect(evaluateCall("grep", { pattern: "BEGIN", path: "/" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-    expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/.config" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-    expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/Library" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("glob", { pattern: "**/*", path: toolCtx.home }, toolCtx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("grep", { pattern: "BEGIN", path: toolCtx.home }, toolCtx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    if (isPosix) {
+      expect(evaluateCall("grep", { pattern: "BEGIN", path: "/" }, toolCtx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    }
+    expect(evaluateCall("glob", { pattern: "**/*", path: join(toolCtx.home, ".config") }, toolCtx)).toEqual({
+      kind: "ask",
+      ruleId: "ask:sensitive-read",
+    });
+    expect(evaluateCall("glob", { pattern: "**/*", path: join(toolCtx.home, "Library") }, toolCtx)).toEqual({
+      kind: "ask",
+      ruleId: "ask:sensitive-read",
+    });
     // cwd 在 home 下时，`..` 回到 home 同样会覆盖 ~/.ssh → ask
-    const underHome = { cwd: "/home/u/repo", home: "/home/u" };
+    const underHome = { cwd: join(toolCtx.home, "repo"), home: toolCtx.home };
     expect(evaluateCall("grep", { pattern: "x", path: ".." }, underHome)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-    // 但若 cwd 是 /home/u/code/repo，`..` 为 /home/u/code，不含敏感子项 → allow
-    const deepUnderHome = { cwd: "/home/u/code/repo", home: "/home/u" };
+    // 但若 cwd 是 <home>/code/repo，`..` 为 <home>/code，不含敏感子项 → allow
+    const deepUnderHome = { cwd: join(toolCtx.home, "code", "repo"), home: toolCtx.home };
     expect(evaluateCall("grep", { pattern: "x", path: ".." }, deepUnderHome)).toEqual({ kind: "allow", ruleId: "allowlist:readonly-tool" });
   });
 
-  it("敏感路径判定兼容 Windows 分隔符与大小写不敏感文件系统", () => {
+  it("敏感路径判定兼容 Windows 分隔符、扩展长度路径与大小写不敏感文件系统", () => {
     // Windows 原生反斜杠与大小写混合路径
     expect(isSensitivePath("C:\\Users\\u\\.ssh\\config", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
     expect(isSensitivePath("C:\\Users\\u\\.SSH\\id_rsa", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
@@ -210,24 +238,85 @@ describe("非 bash 工具类别", () => {
     expect(isWithinWorkspace("C:\\work\\repo\\src\\a.ts", "C:\\work\\repo")).toBe(true);
     expect(isWithinWorkspace("C:\\work\\repo2\\a.ts", "C:\\work\\repo")).toBe(false);
 
-    // macOS / Windows 大小写不敏感文件系统上的 POSIX 大小写变体（含 Unicode 简单折叠 ſ → s）
-    if (process.platform === "darwin" || process.platform === "win32") {
-      expect(evaluateCall("grep", { pattern: ".", path: "/home/u/.SSH/id_rsa" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-      expect(evaluateCall("grep", { pattern: ".", path: "/home/u/.ſsh/id_rsa" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-      expect(evaluateCall("glob", { pattern: "**/*", path: "/uſr" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
-      expect(evaluateCall("str_replace_editor", { command: "create", path: "/ETC/hosts" }, ctx)).toMatchObject({
-        kind: "deny",
-        ruleId: "danger:write-sensitive-path",
+    // Windows 扩展长度 / 设备命名空间路径：可映射盘符路径归一到等价盘符形式；不可映射命名空间保守 fail-closed
+    expect(isSensitivePath("\\\\?\\C:\\Users\\u\\.ssh\\config", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(isSensitivePath("\\\\.\\C:\\Users\\u\\.SSH\\id_rsa", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(containsSensitivePath("\\\\?\\C:\\Users\\u", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(containsSensitivePath("\\\\?\\C:", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(isWithinWorkspace("\\\\?\\C:\\work\\repo\\src\\a.ts", "C:\\work\\repo")).toBe(true);
+    expect(isSensitivePath("\\\\?\\Volume{01234567}\\Users\\u\\.ssh\\config", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(isSensitivePath("\\\\?\\UNC\\localhost\\c$\\Users\\u\\.ssh\\config", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(isSensitivePath("\\\\.\\PhysicalDrive0", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(isWithinWorkspace("\\\\?\\Volume{01234567}\\work\\repo", "C:\\work\\repo")).toBe(false);
+
+    if (process.platform === "win32") {
+      expect(evaluateCall("grep", { pattern: "Host", path: `\\\\?\\${join(toolCtx.home, ".ssh", "config")}` }, toolCtx)).toEqual({
+        kind: "ask",
+        ruleId: "ask:sensitive-read",
       });
-      expect(evaluateCall("str_replace_editor", { command: "create", path: "/home/u/.baſhrc" }, ctx)).toMatchObject({
-        kind: "deny",
-        ruleId: "danger:write-sensitive-path",
+      expect(evaluateCall("glob", { pattern: "**/*", path: `\\\\?\\${toolCtx.home}` }, toolCtx)).toEqual({
+        kind: "ask",
+        ruleId: "ask:sensitive-read",
       });
-      expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/LIBRARY" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+      expect(
+        evaluateCall("str_replace_editor", { command: "create", path: `\\\\?\\${join(toolCtx.home, ".ssh", "authorized_keys")}` }, toolCtx),
+      ).toMatchObject({ kind: "deny", ruleId: "danger:write-sensitive-path" });
+      expect(evaluateCall("grep", { pattern: "x", path: "\\\\?\\Volume{01234567}\\Users\\u\\.ssh\\config" }, toolCtx)).toEqual({
+        kind: "ask",
+        ruleId: "ask:sensitive-read",
+      });
     }
 
+    // macOS / Windows 大小写不敏感文件系统上的大小写变体（含 Unicode 简单折叠 ſ → s）
+    if (process.platform === "darwin" || process.platform === "win32") {
+      expect(evaluateCall("grep", { pattern: ".", path: join(toolCtx.home, ".SSH", "id_rsa") }, toolCtx)).toEqual({
+        kind: "ask",
+        ruleId: "ask:sensitive-read",
+      });
+      expect(evaluateCall("grep", { pattern: ".", path: join(toolCtx.home, ".ſsh", "id_rsa") }, toolCtx)).toEqual({
+        kind: "ask",
+        ruleId: "ask:sensitive-read",
+      });
+      expect(evaluateCall("str_replace_editor", { command: "create", path: join(toolCtx.home, ".baſhrc") }, toolCtx)).toMatchObject({
+        kind: "deny",
+        ruleId: "danger:write-sensitive-path",
+      });
+      expect(evaluateCall("glob", { pattern: "**/*", path: join(toolCtx.home, "LIBRARY") }, toolCtx)).toEqual({
+        kind: "ask",
+        ruleId: "ask:sensitive-read",
+      });
+    }
+    if (process.platform === "darwin") {
+      expect(evaluateCall("glob", { pattern: "**/*", path: "/uſr" }, toolCtx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+      expect(evaluateCall("str_replace_editor", { command: "create", path: "/ETC/hosts" }, toolCtx)).toMatchObject({
+        kind: "deny",
+        ruleId: "danger:write-sensitive-path",
+      });
+    }
+
+    // 工作区豁免必须保持大小写严格匹配（fail-closed：不因大小写折叠把不同目录误认为同一工作区）
+    expect(isWithinWorkspace("/Users/u/.ssh/config", "/Users/u/.SSH")).toBe(false);
+    expect(isWithinWorkspace("/Users/u/work/a.ts", "/Users/u/Work")).toBe(false);
+    const caseSensitiveHome = resolve("/Users/u");
+    const upperSshCtx = { cwd: join(caseSensitiveHome, ".SSH"), home: caseSensitiveHome };
+    expect(evaluateCall("bash", { command: "cat /Users/u/.ssh/config" }, { cwd: "/Users/u/.SSH", home: "/Users/u" })).toEqual({
+      kind: "ask",
+      ruleId: "ask:sensitive-read",
+    });
+    expect(evaluateCall("grep", { pattern: ".", path: join(caseSensitiveHome, ".ssh", "config") }, upperSshCtx)).toEqual({
+      kind: "ask",
+      ruleId: "ask:sensitive-read",
+    });
+    expect(
+      evaluateCall("str_replace_editor", { command: "create", path: join(caseSensitiveHome, ".ssh", "authorized_keys") }, upperSshCtx),
+    ).toMatchObject({ kind: "deny", ruleId: "danger:write-sensitive-path" });
+    expect(evaluateCall("bash", { command: "rm -rf /Users/u/work/foo" }, { cwd: "/Users/u/Work", home: "/Users/u" })).toMatchObject({
+      kind: "deny",
+      ruleId: "danger:rm-outside-workspace",
+    });
+
     // POSIX 下字面反斜杠不是路径分隔符：同级目录 repo\2 不应被误判在 repo 内
-    if (process.platform !== "win32") {
+    if (isPosix) {
       expect(isWithinWorkspace("/work/repo\\2", "/work/repo")).toBe(false);
     }
   });
