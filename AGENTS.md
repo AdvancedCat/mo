@@ -15,6 +15,7 @@ mo 是一个从零构建、持续向产品级演进的 CodeAgent 项目（TypeSc
 | 架构级、改起来疼 | `docs/adr/`（全模板，见其 README） | 动手前 |
 | 一般结论（设计取舍、调查结果、特性方案） | `docs/decisions/`（极简格式） | 讨论结束时 |
 | 范围 / 计划变更 | 直接改 milestone spec 与 roadmap | 变更时 |
+| 任务追踪 / 优先级与排期 | GitHub Issues / Milestones / Labels（中文） | 立项 / 拆分 / 推进时 |
 
 ## 纪律
 
