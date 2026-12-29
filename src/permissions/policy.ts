@@ -23,6 +23,7 @@ import {
   normalizePath,
 } from "./rules.ts";
 import { parseCommand, type ShellRedirect, type SimpleCommand, type ShellWord } from "./shell-parser.ts";
+import { resolveToolPath } from "../tools/path.ts";
 
 export type Verdict =
   | { kind: "allow"; ruleId: string }
@@ -53,11 +54,31 @@ function commandKey(text: string): string {
   return base === "" ? text : base;
 }
 
-/** 评估一次工具调用（gate 调用点；bash 走命令解析，其余按工具类别） */
+/** 评估一次工具调用（gate 调用点；bash 走命令解析，其余按工具类别 + 文件工具路径敏感度检查） */
 export function evaluateCall(toolName: string, input: unknown, ctx: PolicyContext): Verdict {
   if (toolName !== "bash") {
-    if (EDITOR_TOOLS.has(toolName)) return allow("allowlist:editor-tool");
-    if (READONLY_TOOLS.has(toolName)) return allow("allowlist:readonly-tool");
+    if (EDITOR_TOOLS.has(toolName)) {
+      const rawPath = (input as { path?: unknown } | null)?.path;
+      if (typeof rawPath === "string" && rawPath.trim().length > 0) {
+        const abs = resolveToolPath(ctx.cwd, rawPath);
+        if (isSensitivePath(abs, ctx.cwd, ctx.home)) {
+          const command = (input as { command?: unknown } | null)?.command;
+          if (command === "create" || command === "str_replace") {
+            return deny("danger:write-sensitive-path", `写敏感路径不允许：${rawPath}（凭据/系统配置区），请在工作区内完成`);
+          }
+          return ask("ask:sensitive-read");
+        }
+      }
+      return allow("allowlist:editor-tool");
+    }
+    if (READONLY_TOOLS.has(toolName)) {
+      const rawPath = (input as { path?: unknown } | null)?.path;
+      if (typeof rawPath === "string" && rawPath.trim().length > 0) {
+        const abs = resolveToolPath(ctx.cwd, rawPath);
+        if (isSensitivePath(abs, ctx.cwd, ctx.home)) return ask("ask:sensitive-read");
+      }
+      return allow("allowlist:readonly-tool");
+    }
     if (KNOWN_SAFE_TOOLS.has(toolName)) return allow("allowlist:safe-tool");
     return ask("ask:unknown-tool"); // 插件等未知工具：fail-closed 到人工
   }

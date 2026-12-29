@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GlobTool, globToRegExp } from "../src/tools/glob.ts";
@@ -123,6 +123,25 @@ describe("GlobTool", () => {
       expect(out.content).toContain("is not a directory");
       expect(out.content).not.toContain("does not exist");
     } finally {
+      const { rmSync } = await import("node:fs");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("path 指向无读权限目录时报「不存在或不可读」，不静默返回空匹配", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const dir = setupFixture();
+    const locked = join(dir, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "secret.ts"), "x");
+    chmodSync(locked, 0o000);
+    try {
+      const tool = new GlobTool({ cwd: dir });
+      const out = await tool.invoke({ pattern: "**/*.ts", path: "locked" });
+      expect(out.isError).toBe(true);
+      expect(out.content).toContain("does not exist or is not readable");
+    } finally {
+      chmodSync(locked, 0o755);
       const { rmSync } = await import("node:fs");
       rmSync(dir, { recursive: true, force: true });
     }

@@ -47,7 +47,7 @@ Usage notes:
       },
       glob: {
         type: "string",
-        description: "Only search files whose relative path matches this glob (e.g. `*.ts`). Patterns without `/` match at any depth.",
+        description: "Only search files whose path relative to `path` matches this glob (e.g. `*.ts`; ignored when `path` is a single file). Patterns without `/` match at any depth.",
       },
       ignore_case: {
         type: "boolean",
@@ -101,9 +101,9 @@ Usage notes:
       lines.push(line);
       return lines.length < headLimit; // 收够了提前止损
     };
-    const searchFile = (absPath: string, relPath: string): boolean => {
-      // glob 过滤按「相对搜索根」的路径判断（`*.ts` 的直觉语义）；输出按 cwd 视角（可直接复用）
-      if (globFilter && !globFilter.test(relPath)) return true;
+    const searchFile = (absPath: string, relPath?: string): boolean => {
+      // glob 过滤按「相对搜索根」的路径判断（`*.ts` 的直觉语义）；单文件目标不传 relPath、不过滤；输出按 cwd 视角（可直接复用）
+      if (relPath !== undefined && globFilter && !globFilter.test(relPath)) return true;
       const display = displayToolPath(this.cwd, absPath);
       let content: string;
       try {
@@ -127,7 +127,7 @@ Usage notes:
       const stat = statSync(target);
       if (stat.isFile()) {
         // 单文件目标：无遍历、无 glob 过滤（调用方已指名道姓）
-        searchFile(target, base);
+        searchFile(target);
       } else if (stat.isDirectory()) {
         const walk = walkFiles(target, searchFile);
         capped = capped || walk.capped;

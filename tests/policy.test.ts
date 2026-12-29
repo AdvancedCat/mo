@@ -157,6 +157,35 @@ describe("非 bash 工具类别", () => {
     expect(evaluateCall("agent", { prompt: "x" }, ctx).kind).toBe("allow");
   });
 
+  it("文件工具访问敏感路径：读降 ask（对齐 F3），写直接 deny", () => {
+    // glob / grep 指向敏感绝对路径或相对越界敏感路径 → ask:sensitive-read
+    expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/.ssh" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("grep", { pattern: ".", path: "/home/u/.ssh/id_rsa" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("grep", { pattern: ".", path: "/etc/passwd" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("grep", { pattern: ".", path: "../../etc/hosts" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+
+    // str_replace_editor 读敏感路径 → ask；写敏感路径 → deny
+    expect(evaluateCall("str_replace_editor", { command: "view", path: "/home/u/.ssh/id_rsa" }, ctx)).toEqual({
+      kind: "ask",
+      ruleId: "ask:sensitive-read",
+    });
+    expect(evaluateCall("str_replace_editor", { command: "create", path: "/home/u/.ssh/authorized_keys" }, ctx)).toMatchObject({
+      kind: "deny",
+      ruleId: "danger:write-sensitive-path",
+    });
+    expect(evaluateCall("str_replace_editor", { command: "str_replace", path: "/etc/hosts" }, ctx)).toMatchObject({
+      kind: "deny",
+      ruleId: "danger:write-sensitive-path",
+    });
+
+    // 非敏感路径（工作区内或普通临时目录）保持 allow
+    expect(evaluateCall("grep", { pattern: "x", path: "/tmp/other" }, ctx)).toEqual({ kind: "allow", ruleId: "allowlist:readonly-tool" });
+    expect(evaluateCall("str_replace_editor", { command: "str_replace", path: "src/index.ts" }, ctx)).toEqual({
+      kind: "allow",
+      ruleId: "allowlist:editor-tool",
+    });
+  });
+
   it("未知/插件工具 → ask（fail-closed 到人工）", () => {
     expect(evaluateCall("http_get", { url: "x" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:unknown-tool" });
   });

@@ -35,20 +35,21 @@ describe("resolveToolPath", () => {
 });
 
 describe("displayToolPath", () => {
-  it("cwd 内输出 cwd 相对路径，无 `./` 前缀", () => {
-    expect(displayToolPath(CWD, join(CWD, "src/core/a.ts"))).toBe(join("src", "core", "a.ts"));
+  it("cwd 内输出 cwd 相对路径（统一 `/` 分隔），无 `./` 前缀", () => {
+    expect(displayToolPath(CWD, join(CWD, "src/core/a.ts"))).toBe("src/core/a.ts");
     expect(displayToolPath(CWD, CWD)).toBe(".");
   });
 
-  it("cwd 外输出绝对路径（上级目录也不例外）", () => {
+  it("cwd 外输出规范化后的绝对路径（上级目录也不例外）", () => {
     const outside = join(OUTSIDE, "pkg", "a.ts");
     expect(displayToolPath(CWD, outside)).toBe(outside);
+    expect(displayToolPath(CWD, `${OUTSIDE}/pkg/../pkg/./a.ts`)).toBe(outside);
     expect(displayToolPath(CWD, join(CWD, "..", "sibling", "a.ts"))).toBe(join(tmpdir(), "sibling", "a.ts"));
   });
 
   it("形似 `..` 前缀的真实文件名不被误判为越界", () => {
     const weird = join(CWD, "..weird", "a.ts");
-    expect(displayToolPath(CWD, weird)).toBe(join("..weird", "a.ts"));
+    expect(displayToolPath(CWD, weird)).toBe("..weird/a.ts");
   });
 
   it("与 resolveToolPath 往返一致", () => {

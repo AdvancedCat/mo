@@ -5,7 +5,7 @@
  * 支持 `**`（跨目录）/ `*`（单段）/ `?`（单字符）；默认忽略 node_modules /
  * .git / traces。结果条数有上限——超限教模型收窄 pattern，而不是吞掉结果。
  */
-import { statSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { displayToolPath, resolveToolPath } from "./path.ts";
 import { truncateMiddle } from "./truncate.ts";
 import { walkFiles } from "./walk.ts";
@@ -90,14 +90,16 @@ Usage notes:
     const base = typeof input.path === "string" && input.path.trim().length > 0 ? input.path : ".";
     const root = resolveToolPath(this.cwd, base);
 
-    // 错误要分类：不存在/不可读 ≠ 不是目录（后者模型该换 path，不是换 pattern）
-    let isDir: boolean;
+    // 错误要分类：不是目录（ENOTDIR）≠ 不存在/不可读（ENOENT/EACCES）——
+    // 用 readdirSync 一次判定两者（statSync 只查父目录执行权，会放过 chmod 000 目录）
     try {
-      isDir = statSync(root).isDirectory();
-    } catch {
+      readdirSync(root);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === "ENOTDIR") {
+        return { content: `Search path is not a directory: ${base}`, isError: true };
+      }
       return { content: `Search path does not exist or is not readable: ${base}`, isError: true };
     }
-    if (!isDir) return { content: `Search path is not a directory: ${base}`, isError: true };
 
     const re = globToRegExp(pattern);
     const results: string[] = [];

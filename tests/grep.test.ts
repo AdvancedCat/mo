@@ -123,6 +123,35 @@ describe("GrepTool", () => {
     }
   });
 
+  it("单文件目标（含绝对路径）同时传 glob 时不误过滤", async () => {
+    const dir = setupFixture();
+    const outside = mkdtempSync(join(tmpdir(), "mo-grep-single-"));
+    try {
+      mkdirSync(join(outside, "pkg"), { recursive: true });
+      const outerFilePath = join(outside, "pkg", "a.ts");
+      writeFileSync(outerFilePath, "const alpha = 7;\n");
+      const tool = new GrepTool({ cwd: dir });
+
+      // 绝对路径单文件 + glob 过滤：此前 base 以 `/` 开头导致 globFilter 恒 false
+      const outerWithGlob = await tool.invoke({ pattern: "alpha", path: outerFilePath, glob: "*.ts" });
+      expect(outerWithGlob.isError).toBeUndefined();
+      expect(outerWithGlob.content.trim()).toBe(`${outerFilePath}:1:const alpha = 7;`);
+
+      // cwd 内绝对路径单文件 + glob 过滤
+      const innerAbsWithGlob = await tool.invoke({ pattern: "alpha", path: join(dir, "src", "a.ts"), glob: "*.ts" });
+      expect(innerAbsWithGlob.isError).toBeUndefined();
+      expect(innerAbsWithGlob.content.split("\n")).toContain("src/a.ts:1:const alpha = 1;");
+
+      // 调用方已指名单个文件时，即使 glob 不匹配扩展名也不应静默跳过
+      const explicitFile = await tool.invoke({ pattern: "gamma", path: "src/b.ts", glob: "*.md" });
+      expect(explicitFile.isError).toBeUndefined();
+      expect(explicitFile.content).toBe("src/b.ts:2:export const gamma = 2;");
+    } finally {
+      cleanup(dir);
+      cleanup(outside);
+    }
+  });
+
   it("head_limit 截断输出并教收窄", async () => {
     const dir = setupFixture();
     try {
