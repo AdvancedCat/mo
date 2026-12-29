@@ -6,7 +6,7 @@
  * 编译器。防线：二进制（含 NUL）与超大文件跳过、输出行数上限（head_limit，
  * 默认 100）+ 共享截断，超限教模型收窄而不是吞结果。
  */
-import { readFileSync, statSync } from "node:fs";
+import { accessSync, constants, readdirSync, readFileSync, statSync } from "node:fs";
 import { globToRegExp } from "./glob.ts";
 import { displayToolPath, resolveToolPath } from "./path.ts";
 import { truncateMiddle } from "./truncate.ts";
@@ -126,9 +126,13 @@ Usage notes:
     try {
       const stat = statSync(target);
       if (stat.isFile()) {
+        // 显式校验单文件可读：searchFile 内部对不可读文件做跳过容错，根目录/目标文件本身不可读必须显式报错
+        accessSync(target, constants.R_OK);
         // 单文件目标：无遍历、无 glob 过滤（调用方已指名道姓）
         searchFile(target);
       } else if (stat.isDirectory()) {
+        // 显式校验根目录可读（与 glob 同口径）：statSync 只查父目录执行权，chmod 000 目录进 walkFiles 会被静默吞掉
+        readdirSync(target);
         const walk = walkFiles(target, searchFile);
         capped = capped || walk.capped;
       } else {

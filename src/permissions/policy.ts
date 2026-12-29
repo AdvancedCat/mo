@@ -147,21 +147,42 @@ export function evaluateCommand(cmd: SimpleCommand, ctx: PolicyContext): Verdict
 
   // 只读白名单：命中且参数形态只读
   const readonly = READONLY_COMMANDS.get(name);
-  if (readonly && readonly(words.slice(1).map((w) => w.text))) {
+  const argTexts = words.slice(1).map((w) => w.text);
+  if (readonly && readonly(argTexts)) {
     if (words.some((w) => w.uncertain)) return ask("ask:allowlist-uncertain-arg"); // 白名单命中但含展开成分
     const write = cmd.redirects.find(isFileWriteRedirect);
     if (write) return ask("ask:allowlist-with-write"); // 白名单命令 + 写重定向 = 脱离只读保证
     // 敏感读（终审 F3）：白名单命令读敏感路径（~/.ssh、/etc、~/.netrc…）→ ask——
-    // 凭据入上下文需人工过目。参数是 pattern 还是路径无法静态区分（grep "/etc/hosts" src），
-    // 宁可多问（fail-closed），误伤是一次人工确认
+    // 凭据入上下文需人工过目。递归遍历类命令（find/rg/fd、grep -r/-R、ls -R）对敏感祖先目录（如 ~、/）
+    // 同样降 ask，与文件工具 glob/grep 保持同一口径。参数是 pattern 还是路径无法静态区分，宁可多问（fail-closed）
+    const recursiveRead = isRecursiveReadonlyCommand(name, argTexts);
     for (const arg of nonFlagArgs(words.slice(1))) {
       if (arg.uncertain) continue; // uncertain 词已在上面整体降级
       const abs = normalizePath(arg.text, ctx.cwd, ctx.home);
-      if (isSensitivePath(abs, ctx.cwd, ctx.home)) return ask("ask:sensitive-read");
+      if (isSensitivePath(abs, ctx.cwd, ctx.home) || (recursiveRead && containsSensitivePath(abs, ctx.cwd, ctx.home))) {
+        return ask("ask:sensitive-read");
+      }
     }
     return allow("allowlist:readonly");
   }
   return ask("ask:not-allowlisted");
+}
+
+/** 判定只读白名单命令是否会递归向下遍历目录（从而从祖先目录进入 ~/.ssh 等敏感区） */
+function isRecursiveReadonlyCommand(name: string, args: string[]): boolean {
+  if (name === "find" || name === "rg" || name === "fd") return true;
+  if (name === "grep") {
+    return args.some((a) =>
+      a === "--recursive" || a === "--dereference-recursive" ||
+      (a.startsWith("-") && !a.startsWith("--") && /[rR]/.test(a.slice(1))),
+    );
+  }
+  if (name === "ls") {
+    return args.some((a) =>
+      a === "--recursive" || (a.startsWith("-") && !a.startsWith("--") && a.slice(1).includes("R")),
+    );
+  }
+  return false;
 }
 
 /** 写重定向（到文件）判定：op 是写类且目标非 fd 复制、非 here-doc */

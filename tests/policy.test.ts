@@ -210,15 +210,40 @@ describe("非 bash 工具类别", () => {
     expect(isWithinWorkspace("C:\\work\\repo\\src\\a.ts", "C:\\work\\repo")).toBe(true);
     expect(isWithinWorkspace("C:\\work\\repo2\\a.ts", "C:\\work\\repo")).toBe(false);
 
-    // macOS / Windows 大小写不敏感文件系统上的 POSIX 大小写变体
+    // macOS / Windows 大小写不敏感文件系统上的 POSIX 大小写变体（含 Unicode 简单折叠 ſ → s）
     if (process.platform === "darwin" || process.platform === "win32") {
       expect(evaluateCall("grep", { pattern: ".", path: "/home/u/.SSH/id_rsa" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+      expect(evaluateCall("grep", { pattern: ".", path: "/home/u/.ſsh/id_rsa" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+      expect(evaluateCall("glob", { pattern: "**/*", path: "/uſr" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
       expect(evaluateCall("str_replace_editor", { command: "create", path: "/ETC/hosts" }, ctx)).toMatchObject({
+        kind: "deny",
+        ruleId: "danger:write-sensitive-path",
+      });
+      expect(evaluateCall("str_replace_editor", { command: "create", path: "/home/u/.baſhrc" }, ctx)).toMatchObject({
         kind: "deny",
         ruleId: "danger:write-sensitive-path",
       });
       expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/LIBRARY" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
     }
+
+    // POSIX 下字面反斜杠不是路径分隔符：同级目录 repo\2 不应被误判在 repo 内
+    if (process.platform !== "win32") {
+      expect(isWithinWorkspace("/work/repo\\2", "/work/repo")).toBe(false);
+    }
+  });
+
+  it("bash 递归搜索白名单命令遇到敏感祖先目录时同样降 ask（对齐文件工具）", () => {
+    expect(bash(`grep -r "" ~`)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(bash(`grep -rn foo /home/u`)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(bash(`rg BEGIN ~`)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(bash(`find ~ -name '*.pem'`)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(bash(`fd . /home/u`)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(bash(`ls -R /home/u`)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+
+    // 非递归命令（如 ls ~）与工作区内递归搜索不受误伤
+    expect(bash("ls -la ~")).toEqual({ kind: "allow", ruleId: "allowlist:readonly" });
+    expect(bash("grep -rn foo src/")).toEqual({ kind: "allow", ruleId: "allowlist:readonly" });
+    expect(bash("find . -name '*.ts' -type f")).toEqual({ kind: "allow", ruleId: "allowlist:readonly" });
   });
 
   it("未知/插件工具 → ask（fail-closed 到人工）", () => {

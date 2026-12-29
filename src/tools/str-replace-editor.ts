@@ -33,7 +33,7 @@ str_replace rules — read carefully, most failures come from these:
 - \`old_str\` must not equal \`new_str\`. Empty \`new_str\` deletes \`old_str\`.
 - A failed str_replace does NOT modify the file.
 
-Path resolution: absolute paths as-is; relative paths resolve against the workspace root.`;
+Path resolution: absolute paths are normalized as-is; relative paths resolve against the session working directory.`;
 
   readonly parameters = {
     type: "object",
@@ -45,7 +45,7 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
       },
       path: {
         type: "string",
-        description: "Absolute or workspace-relative path of the target file.",
+        description: "Absolute or session working directory-relative path of the target file.",
       },
       offset: { type: "integer", description: "[view] 1-based line number to start from." },
       limit: { type: "integer", description: "[view] How many lines to show." },
@@ -136,8 +136,9 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     const parent = dirname(abs);
     if (!existsSync(parent)) {
       const shownParent = displayToolPath(this.cwd, parent);
+      // 报错文案用 displayToolPath，但给长驻 bash 执行的 mkdir -p 保留绝对路径——shell 可能已 cd 离会话 cwd
       return {
-        content: `Parent directory does not exist: ${shownParent}. Create it first (e.g. \`mkdir -p ${shownParent}\` via the bash tool), then retry create.`,
+        content: `Parent directory does not exist: ${shownParent}. Create it first (e.g. \`mkdir -p ${parent}\` via the bash tool), then retry create.`,
         isError: true,
       };
     }

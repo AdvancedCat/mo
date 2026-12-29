@@ -156,7 +156,8 @@ describe("str_replace_editor · 路径与参数", () => {
     const missingParent = await tool.invoke({ command: "create", path: "nested/dir/a.ts", file_text: "x" });
     expect(missingParent.isError).toBe(true);
     expect(missingParent.content).toContain("Parent directory does not exist: nested/dir.");
-    expect(missingParent.content).toContain("mkdir -p nested/dir");
+    // mkdir -p 面向长驻 bash（可能已 cd 离会话 cwd），保留绝对路径避免建错位置
+    expect(missingParent.content).toContain(`mkdir -p ${join(dir, "nested", "dir")}`);
 
     const outside = mkdtempSync(join(tmpdir(), "mo-edit-out-"));
     try {

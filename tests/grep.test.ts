@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GrepTool } from "../src/tools/grep.ts";
@@ -206,6 +206,32 @@ describe("GrepTool", () => {
       const out = await new GrepTool({ cwd: dir }).invoke({ pattern: "x", path: "no-such-dir" });
       expect(out.isError).toBe(true);
     } finally {
+      cleanup(dir);
+    }
+  });
+
+  it("搜索根无读权限（目录或单文件）时报错，不静默返回 No matches", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const dir = setupFixture();
+    const lockedDir = join(dir, "locked-dir");
+    const lockedFile = join(dir, "locked.ts");
+    mkdirSync(lockedDir);
+    writeFileSync(join(lockedDir, "a.ts"), "const alpha = 1;\n");
+    writeFileSync(lockedFile, "const alpha = 2;\n");
+    chmodSync(lockedDir, 0o000);
+    chmodSync(lockedFile, 0o000);
+    try {
+      const tool = new GrepTool({ cwd: dir });
+      const dirOut = await tool.invoke({ pattern: "alpha", path: "locked-dir" });
+      expect(dirOut.isError).toBe(true);
+      expect(dirOut.content).toContain("does not exist or is not readable");
+
+      const fileOut = await tool.invoke({ pattern: "alpha", path: "locked.ts" });
+      expect(fileOut.isError).toBe(true);
+      expect(fileOut.content).toContain("does not exist or is not readable");
+    } finally {
+      chmodSync(lockedDir, 0o755);
+      chmodSync(lockedFile, 0o644);
       cleanup(dir);
     }
   });
