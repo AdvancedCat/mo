@@ -1,0 +1,37 @@
+name: macOS Seatbelt (Advisory)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-seatbelt-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-macos:
+    name: Tests & Seatbelt (macOS, non-blocking)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    # 非阻断策略：GitHub 免费 macOS arm64 池高峰期常排队超时，单独拆出且允许失败，
+    # 不拖慢也不污染主 CI 状态（Branch Protection 亦不将其设为 Required check）
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - name: CLI launcher smoke test
+        run: node bin/mo.js --help

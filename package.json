@@ -15,6 +15,7 @@
     "mo": "tsx src/cli.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "hygiene": "node scripts/check-repo-hygiene.mjs",
     "eval": "bash scripts/run-eval.sh"
   },
   "devDependencies": {
