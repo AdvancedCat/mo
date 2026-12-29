@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-ubuntu:
+    name: Typecheck & Tests (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm test
+      - name: CLI launcher smoke test
+        run: node bin/mo.js --help
+
+  test-macos:
+    name: Tests & Seatbelt (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - name: CLI launcher smoke test
+        run: node bin/mo.js --help
+
+  test-windows-paths:
+    name: Cross-Platform Path & Policy Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run cross-platform file-tool & policy subset
+        run: >-
+          pnpm exec vitest run
+          tests/policy.test.ts
+          tests/tool-path.test.ts
+          tests/glob.test.ts
+          tests/grep.test.ts
+          tests/str-replace-editor.test.ts
+
+  hygiene:
+    name: Repo Hygiene, Secrets & Core Watch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check tracked files and eval run JSON hygiene
+        run: node scripts/check-repo-hygiene.mjs
+      - name: Check PR commit messages (English Conventional Commits)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-repo-hygiene.mjs --check-commits "${BASE_SHA}..${HEAD_SHA}"
+      - name: Scan commits for leaked secrets
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: ADR-0005 core loop tripwire & diff summary (non-blocking)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          LOOP_LINES=$(wc -l < src/core/loop.ts | tr -d ' ')
+          CORE_STAT=$(git diff --stat "${BASE_SHA}...${HEAD_SHA}" -- src/core/)
+          {
+            echo "### ADR-0005 Core Watch"
+            echo ""
+            echo "- \`src/core/loop.ts\`: **${LOOP_LINES}** lines (tripwire: 300 lines, advisory only)"
+            if [ -n "$CORE_STAT" ]; then
+              echo "- \`src/core/\` diff:"
+              echo '```'
+              echo "$CORE_STAT"
+              echo '```'
+            else
+              echo "- \`src/core/\` diff: *(no changes)*"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$LOOP_LINES" -gt 300 ]; then
+            echo "::warning file=src/core/loop.ts::ADR-0005 tripwire: src/core/loop.ts has ${LOOP_LINES} lines (> 300). Record rationale in retro if intentional."
+          fi

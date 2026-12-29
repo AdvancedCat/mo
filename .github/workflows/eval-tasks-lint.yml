@@ -1,0 +1,40 @@
+name: Eval Tasks Lint
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/eval/tasks/**"
+      - "scripts/lint-tasks.sh"
+      - ".github/workflows/eval-tasks-lint.yml"
+  pull_request:
+    paths:
+      - "docs/eval/tasks/**"
+      - "scripts/lint-tasks.sh"
+      - ".github/workflows/eval-tasks-lint.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-tasks-lint-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint-tasks:
+    name: Two-Ended Eval Task Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install TB host task Python dependencies
+        run: python3 -m pip install --quiet pytest numpy sympy requests flask
+      - name: Verify eval tasks (empty must fail, reference solution must pass)
+        run: bash scripts/lint-tasks.sh
