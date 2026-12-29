@@ -6,9 +6,9 @@
  * 编译器。防线：二进制（含 NUL）与超大文件跳过、输出行数上限（head_limit，
  * 默认 100）+ 共享截断，超限教模型收窄而不是吞结果。
  */
-import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { accessSync, constants, readdirSync, readFileSync, statSync } from "node:fs";
 import { globToRegExp } from "./glob.ts";
+import { displayToolPath, resolveToolPath } from "./path.ts";
 import { truncateMiddle } from "./truncate.ts";
 import { walkFiles } from "./walk.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
@@ -25,12 +25,12 @@ export interface GrepToolOptions {
 
 export class GrepTool implements Tool {
   readonly name = "grep";
-  readonly description = `Search file contents with a regular expression, returning matching lines as \`path:lineNumber:line\`. Read-only; node_modules, .git and traces are always skipped.
+  readonly description = `Search file contents with a regular expression, returning matching lines as \`path:lineNumber:line\`. Matched paths are relative to the working directory (absolute for files outside it), so you can pass them straight to str_replace_editor view. Read-only; node_modules, .git and traces are always skipped.
 
 Usage notes:
 - \`pattern\` is a JavaScript regular expression; invalid syntax is reported so you can fix it.
 - Optional \`glob\` filters which files are searched (e.g. \`*.ts\`; patterns without a slash match at any depth). Use it to cut noise before it matches.
-- Optional \`path\` narrows the search to a subdirectory. Optional \`head_limit\` (default ${DEFAULT_HEAD_LIMIT}) caps output lines.
+- Optional \`path\` narrows the search to a subdirectory or single file — absolute, or relative to the working directory. Optional \`head_limit\` (default ${DEFAULT_HEAD_LIMIT}) caps output lines.
 - Binary files and files larger than 2 MB are skipped. Use this to find where something is defined or used, then view the file with str_replace_editor.
 - When output is capped, narrow with a more specific pattern, a glob filter, a path, or a lower head_limit — do not re-run the same search.`;
 
@@ -43,11 +43,11 @@ Usage notes:
       },
       path: {
         type: "string",
-        description: "Directory (or single file) to search. Defaults to the session working directory.",
+        description: "Directory or single file to search — absolute, or relative to the session working directory. Defaults to the working directory.",
       },
       glob: {
         type: "string",
-        description: "Only search files whose relative path matches this glob (e.g. `*.ts`). Patterns without `/` match at any depth.",
+        description: "Only search files whose path relative to `path` matches this glob (e.g. `*.ts`; ignored when `path` is a single file). Patterns without `/` match at any depth.",
       },
       ignore_case: {
         type: "boolean",
@@ -92,7 +92,7 @@ Usage notes:
       : null;
 
     const base = typeof input.path === "string" && input.path.trim().length > 0 ? input.path : ".";
-    const target = join(this.cwd, base);
+    const target = resolveToolPath(this.cwd, base);
 
     const lines: string[] = [];
     let searched = 0;
@@ -101,8 +101,10 @@ Usage notes:
       lines.push(line);
       return lines.length < headLimit; // 收够了提前止损
     };
-    const searchFile = (absPath: string, relPath: string): boolean => {
-      if (globFilter && !globFilter.test(relPath)) return true;
+    const searchFile = (absPath: string, relPath?: string): boolean => {
+      // glob 过滤按「相对搜索根」的路径判断（`*.ts` 的直觉语义）；单文件目标不传 relPath、不过滤；输出按 cwd 视角（可直接复用）
+      if (relPath !== undefined && globFilter && !globFilter.test(relPath)) return true;
+      const display = displayToolPath(this.cwd, absPath);
       let content: string;
       try {
         if (statSync(absPath).size > MAX_FILE_BYTES) return true; // 大文件跳过，不计数为错误
@@ -115,7 +117,7 @@ Usage notes:
       const rows = content.split("\n");
       for (let i = 0; i < rows.length; i++) {
         if (re.test(rows[i] ?? "")) {
-          if (!push(`${relPath}:${i + 1}:${rows[i]}`)) return false;
+          if (!push(`${display}:${i + 1}:${rows[i]}`)) return false;
         }
       }
       return true;
@@ -124,9 +126,13 @@ Usage notes:
     try {
       const stat = statSync(target);
       if (stat.isFile()) {
+        // 显式校验单文件可读：searchFile 内部对不可读文件做跳过容错，根目录/目标文件本身不可读必须显式报错
+        accessSync(target, constants.R_OK);
         // 单文件目标：无遍历、无 glob 过滤（调用方已指名道姓）
-        searchFile(target, base);
+        searchFile(target);
       } else if (stat.isDirectory()) {
+        // 显式校验根目录可读（与 glob 同口径）：statSync 只查父目录执行权，chmod 000 目录进 walkFiles 会被静默吞掉
+        readdirSync(target);
         const walk = walkFiles(target, searchFile);
         capped = capped || walk.capped;
       } else {

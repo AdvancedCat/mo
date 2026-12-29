@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GlobTool, globToRegExp } from "../src/tools/glob.ts";
@@ -105,11 +105,95 @@ describe("GlobTool", () => {
       const tool = new GlobTool({ cwd: dir });
       const missing = await tool.invoke({ pattern: "**/*.ts", path: "no-such-dir" });
       expect(missing.isError).toBe(true);
+      // 输出按 cwd 视角：子目录搜索根的结果带上子目录前缀，可直接喂给 view
       const scoped = await tool.invoke({ pattern: "*.ts", path: "src" });
-      expect(scoped.content.trim()).toBe("index.ts");
+      expect(scoped.content.trim()).toBe("src/index.ts");
     } finally {
       const { rmSync } = await import("node:fs");
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("path 指向普通文件时报「不是目录」，不误报「不存在」", async () => {
+    const dir = setupFixture();
+    try {
+      const tool = new GlobTool({ cwd: dir });
+      const out = await tool.invoke({ pattern: "**/*.ts", path: "src/index.ts" });
+      expect(out.isError).toBe(true);
+      expect(out.content).toContain("is not a directory");
+      expect(out.content).not.toContain("does not exist");
+    } finally {
+      const { rmSync } = await import("node:fs");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("path 指向无读权限目录时报「不存在或不可读」，不静默返回空匹配", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const dir = setupFixture();
+    const locked = join(dir, "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "secret.ts"), "x");
+    chmodSync(locked, 0o000);
+    try {
+      const tool = new GlobTool({ cwd: dir });
+      const out = await tool.invoke({ pattern: "**/*.ts", path: "locked" });
+      expect(out.isError).toBe(true);
+      expect(out.content).toContain("does not exist or is not readable");
+    } finally {
+      chmodSync(locked, 0o755);
+      const { rmSync } = await import("node:fs");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("绝对路径搜索根可用：cwd 内输出相对路径，cwd 外输出绝对路径", async () => {
+    const dir = setupFixture();
+    const outside = mkdtempSync(join(tmpdir(), "mo-glob-out-"));
+    try {
+      mkdirSync(join(outside, "pkg"), { recursive: true });
+      writeFileSync(join(outside, "pkg", "a.ts"), "x");
+      const tool = new GlobTool({ cwd: dir });
+
+      const inside = await tool.invoke({ pattern: "**/*.ts", path: join(dir, "src") });
+      expect(inside.isError).toBeUndefined();
+      expect(inside.content.split("\n")).toEqual([
+        "src/core/loop.ts",
+        "src/core/types.ts",
+        "src/index.ts",
+        "src/tools/bash.ts",
+      ]);
+
+      const outer = await tool.invoke({ pattern: "**/*.ts", path: outside });
+      expect(outer.isError).toBeUndefined();
+      expect(outer.content.trim()).toBe(join(outside, "pkg", "a.ts"));
+    } finally {
+      const { rmSync } = await import("node:fs");
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("搜索根是 cwd 上级目录时混合输出：cwd 内用相对路径，cwd 外用绝对路径", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "mo-glob-parent-"));
+    try {
+      const repo = join(parent, "repo");
+      const sibling = join(parent, "sibling");
+      mkdirSync(join(repo, "src"), { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      writeFileSync(join(repo, "src", "in.ts"), "x");
+      writeFileSync(join(sibling, "out.ts"), "x");
+
+      const tool = new GlobTool({ cwd: repo });
+      const out = await tool.invoke({ pattern: "**/*.ts", path: ".." });
+      expect(out.isError).toBeUndefined();
+      expect(out.content.split("\n")).toEqual([
+        join(sibling, "out.ts"),
+        "src/in.ts",
+      ]);
+    } finally {
+      const { rmSync } = await import("node:fs");
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 

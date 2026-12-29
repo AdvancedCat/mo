@@ -7,7 +7,8 @@
  * 多匹配列行号要求补上下文——错误消息就是给模型的接口文档。
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname } from "node:path";
+import { displayToolPath, resolveToolPath } from "./path.ts";
 import type { Tool, ToolOutput } from "./types.ts";
 
 /** view 默认/单次上限（行）——对齐 Claude Code Read 的 2000 */
@@ -32,7 +33,7 @@ str_replace rules — read carefully, most failures come from these:
 - \`old_str\` must not equal \`new_str\`. Empty \`new_str\` deletes \`old_str\`.
 - A failed str_replace does NOT modify the file.
 
-Path resolution: absolute paths as-is; relative paths resolve against the workspace root.`;
+Path resolution: absolute paths are normalized as-is; relative paths resolve against the session working directory.`;
 
   readonly parameters = {
     type: "object",
@@ -44,7 +45,7 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
       },
       path: {
         type: "string",
-        description: "Absolute or workspace-relative path of the target file.",
+        description: "Absolute or session working directory-relative path of the target file.",
       },
       offset: { type: "integer", description: "[view] 1-based line number to start from." },
       limit: { type: "integer", description: "[view] How many lines to show." },
@@ -69,23 +70,24 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     if (typeof command !== "string") return this.usage("command must be a string");
     if (!path) return this.usage("`path` is required");
 
-    const abs = this.resolvePath(path);
+    const abs = resolveToolPath(this.cwd, path);
+    const shown = displayToolPath(this.cwd, abs);
     switch (command) {
       case "view":
-        return this.view(abs, input);
+        return this.view(abs, shown, input);
       case "create":
-        return this.create(abs, input);
+        return this.create(abs, shown, input);
       case "str_replace":
-        return this.strReplace(abs, input);
+        return this.strReplace(abs, shown, input);
       default:
         return this.usage(`unknown command \`${command}\` (expected view | create | str_replace)`);
     }
   }
 
-  private view(abs: string, input: Record<string, unknown>): ToolOutput {
+  private view(abs: string, shown: string, input: Record<string, unknown>): ToolOutput {
     if (!existsSync(abs)) {
       return {
-        content: `File does not exist: ${abs}. Check the path (and the current directory) first.`,
+        content: `File does not exist: ${shown}. Check the path (and the current directory) first.`,
         isError: true,
       };
     }
@@ -93,10 +95,10 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     try {
       raw = readFileSync(abs, "utf8");
     } catch (err) {
-      return { content: `Cannot read ${abs}: ${String(err)}`, isError: true };
+      return { content: `Cannot read ${shown}: ${String(err)}`, isError: true };
     }
     if (raw.includes("\0")) {
-      return { content: `Refusing to view binary/non-UTF-8 file: ${abs}`, isError: true };
+      return { content: `Refusing to view binary/non-UTF-8 file: ${shown}`, isError: true };
     }
 
     const lines = raw.split("\n");
@@ -120,33 +122,35 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     return { content };
   }
 
-  private create(abs: string, input: Record<string, unknown>): ToolOutput {
+  private create(abs: string, shown: string, input: Record<string, unknown>): ToolOutput {
     const fileText = input.file_text;
     if (typeof fileText !== "string") {
       return this.usage("`file_text` is required for create (the full file content)");
     }
     if (existsSync(abs)) {
       return {
-        content: `File already exists: ${abs}. To change it, view it first and use str_replace.`,
+        content: `File already exists: ${shown}. To change it, view it first and use str_replace.`,
         isError: true,
       };
     }
     const parent = dirname(abs);
     if (!existsSync(parent)) {
+      const shownParent = displayToolPath(this.cwd, parent);
+      // 报错文案用 displayToolPath，但给长驻 bash 执行的 mkdir -p 保留绝对路径——shell 可能已 cd 离会话 cwd
       return {
-        content: `Parent directory does not exist: ${parent}. Create it first (e.g. \`mkdir -p ${parent}\` via the bash tool), then retry create.`,
+        content: `Parent directory does not exist: ${shownParent}. Create it first (e.g. \`mkdir -p ${parent}\` via the bash tool), then retry create.`,
         isError: true,
       };
     }
     try {
       writeFileSync(abs, fileText, "utf8");
     } catch (err) {
-      return { content: `Failed to create ${abs}: ${String(err)}`, isError: true };
+      return { content: `Failed to create ${shown}: ${String(err)}`, isError: true };
     }
-    return { content: `File created successfully at: ${abs}` };
+    return { content: `File created successfully at: ${shown}` };
   }
 
-  private strReplace(abs: string, input: Record<string, unknown>): ToolOutput {
+  private strReplace(abs: string, shown: string, input: Record<string, unknown>): ToolOutput {
     const oldStr = input.old_str;
     const newStr = input.new_str;
     if (typeof oldStr !== "string" || typeof newStr !== "string") {
@@ -166,13 +170,13 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     }
     if (!existsSync(abs)) {
       return {
-        content: `File does not exist: ${abs}. Check the path first.`,
+        content: `File does not exist: ${shown}. Check the path first.`,
         isError: true,
       };
     }
     if (!this.viewedFiles.has(abs)) {
       return {
-        content: `File has not been viewed in this session: ${abs}. Use the view command first — edits must be based on the current file content, not memory.`,
+        content: `File has not been viewed in this session: ${shown}. Use the view command first — edits must be based on the current file content, not memory.`,
         isError: true,
       };
     }
@@ -181,7 +185,7 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     try {
       content = readFileSync(abs, "utf8");
     } catch (err) {
-      return { content: `Cannot read ${abs}: ${String(err)}`, isError: true };
+      return { content: `Cannot read ${shown}: ${String(err)}`, isError: true };
     }
 
     const occurrences: number[] = [];
@@ -196,7 +200,7 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     if (occurrences.length === 0) {
       return {
         content:
-          `No replacement was performed. \`old_str\` did not appear verbatim in ${abs}.\n` +
+          `No replacement was performed. \`old_str\` did not appear verbatim in ${shown}.\n` +
           `It must match the file content exactly, including whitespace, indentation and newlines. ` +
           `Use view to re-read the exact text and copy \`old_str\` from it.`,
         isError: true,
@@ -206,7 +210,7 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
       const lineNumbers = occurrences.map((at) => content.slice(0, at).split("\n").length);
       return {
         content:
-          `No replacement was performed. \`old_str\` appears ${occurrences.length} times in ${abs}, at lines [${lineNumbers.join(", ")}].\n` +
+          `No replacement was performed. \`old_str\` appears ${occurrences.length} times in ${shown}, at lines [${lineNumbers.join(", ")}].\n` +
           `Include more surrounding context in \`old_str\` so it matches exactly once.`,
         isError: true,
       };
@@ -215,13 +219,9 @@ Path resolution: absolute paths as-is; relative paths resolve against the worksp
     try {
       writeFileSync(abs, content.replace(oldStr, newStr), "utf8");
     } catch (err) {
-      return { content: `Failed to write ${abs}: ${String(err)}`, isError: true };
+      return { content: `Failed to write ${shown}: ${String(err)}`, isError: true };
     }
-    return { content: `Replaced 1 occurrence in ${abs}.` };
-  }
-
-  private resolvePath(path: string): string {
-    return isAbsolute(path) ? path : resolve(this.cwd, path);
+    return { content: `Replaced 1 occurrence in ${shown}.` };
   }
 
   private usage(message: string): ToolOutput {

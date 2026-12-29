@@ -110,22 +110,98 @@ export function normalizePath(p: string, cwd: string, home: string): string {
   return "/" + parts.join("/");
 }
 
-/** 判定绝对路径是否落在 cwd 之内（agent 被授权操作的工作区，Codex workspace-write 同款语义） */
+/** 大小写不敏感平台（macOS 默认 APFS 与 Windows）：避免 .SSH / /ETC / .ſsh 变体绕过敏感路径判定 */
+const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
+
+/** Windows 扩展长度 / 设备命名空间前缀（\\?\...、\\.\... 及其 `/` 变体） */
+const WIN_NAMESPACE_PREFIX_RE = /^(?:\\\\|\/\/)[?.][\\/]/;
+/** 可映射到标准盘符路径的 Windows 扩展/设备前缀（//?/C:/...、//./C:... → C:/...） */
+const WIN_DRIVE_NAMESPACE_RE = /^\/\/[?.]\/([A-Za-z]:)(?:\/|$)/;
+
+/** 是否为 Windows 路径形态（或运行在 Windows 平台）——POSIX 上字面 `\` 属于文件名字符，不能当分隔符替换 */
+function isWindowsPath(p: string): boolean {
+  return process.platform === "win32" || /^[A-Za-z]:[\\/]/.test(p) || WIN_NAMESPACE_PREFIX_RE.test(p);
+}
+
+/** 权限比较口径归一：仅 Windows 路径替换 `\` 为 `/`、剥离可映射的 `//?/X:/` 与 `//./X:/` 前缀并去非根尾随 `/`；
+ *  大小写不敏感场景用 toUpperCase().toLowerCase() 逼近文件系统 Unicode 简单大小写折叠（覆盖 ſ → s） */
+function canonicalForCompare(p: string, caseInsensitive: boolean, normalizeWindows: boolean): string {
+  let s = normalizeWindows ? p.replaceAll("\\", "/") : p;
+  if (normalizeWindows) {
+    s = s.replace(WIN_DRIVE_NAMESPACE_RE, "$1/");
+    if (/^[A-Za-z]:\//.test(s)) s = s.replace(/\/+/g, "/");
+  }
+  while (s.length > 1 && s.endsWith("/") && !/^[A-Za-z]:\/$/.test(s)) {
+    s = s.slice(0, -1);
+  }
+  return caseInsensitive ? s.toUpperCase().toLowerCase() : s;
+}
+
+/** 归一后仍残留 `//?/` 或 `//./`：无法静态映射到盘符的 Windows 卷/设备/UNC 命名空间路径（fail-closed 处置） */
+function isUnmappableWindowsNamespace(canonical: string): boolean {
+  return /^\/\/[?.]\//.test(canonical);
+}
+
+/** 判定 dir 是否为 target 的严格祖先目录（双方均已经 canonicalForCompare 归一） */
+function isStrictAncestor(dir: string, target: string): boolean {
+  const prefix = dir.endsWith("/") ? dir : dir + "/";
+  return target !== dir && target.startsWith(prefix);
+}
+
+/** 判定绝对路径是否落在 cwd 之内（agent 被授权操作的工作区，Codex workspace-write 同款语义）。
+ *  保持大小写严格匹配（fail-closed）：在区分大小写的 macOS/Windows 卷上，不因大小写折叠扩大工作区豁免面。 */
 export function isWithinWorkspace(abs: string, cwd: string): boolean {
-  if (abs === cwd) return true;
-  return abs.startsWith(cwd.endsWith("/") ? cwd : cwd + "/");
+  const win = isWindowsPath(abs) || isWindowsPath(cwd);
+  const a = canonicalForCompare(abs, false, win);
+  const c = canonicalForCompare(cwd, false, win);
+  if (win && (isUnmappableWindowsNamespace(a) || isUnmappableWindowsNamespace(c))) return false;
+  if (a === c) return true;
+  return a.startsWith(c.endsWith("/") ? c : c + "/");
 }
 
 /** 敏感路径判定：工作区内豁免（工作区是授权范围），否则匹配家目录敏感项与系统前缀 */
 export function isSensitivePath(abs: string, cwd: string, home: string): boolean {
   if (isWithinWorkspace(abs, cwd)) return false;
-  if (abs.startsWith(home + "/")) {
-    const rel = abs.slice(home.length + 1);
-    if (HOME_SENSITIVE_DIRS.some((d) => rel === d || rel.startsWith(d + "/"))) return true;
-    if (HOME_SENSITIVE_FILES.includes(rel)) return true;
+  const win = isWindowsPath(abs) || isWindowsPath(cwd) || isWindowsPath(home);
+  const ci = CASE_INSENSITIVE_FS || win;
+  const cAbs = canonicalForCompare(abs, ci, win);
+  if (win && isUnmappableWindowsNamespace(cAbs)) return true;
+  const cHome = canonicalForCompare(home, ci, win);
+  const homePrefix = cHome.endsWith("/") ? cHome : cHome + "/";
+  if (cAbs.startsWith(homePrefix)) {
+    const rel = cAbs.slice(homePrefix.length);
+    if (HOME_SENSITIVE_DIRS.some((d) => {
+      const cd = canonicalForCompare(d, ci, false);
+      return rel === cd || rel.startsWith(cd + "/");
+    })) return true;
+    if (HOME_SENSITIVE_FILES.some((f) => rel === canonicalForCompare(f, ci, false))) return true;
     return false;
   }
-  return SYSTEM_SENSITIVE_PREFIXES.some((p) => abs === p || abs.startsWith(p + "/"));
+  return SYSTEM_SENSITIVE_PREFIXES.some((p) => {
+    const cp = canonicalForCompare(p, ci, false);
+    return cAbs === cp || cAbs.startsWith(cp + "/");
+  });
+}
+
+/** 判定目录路径是否为任一工作区外敏感路径的祖先（递归搜索工具/命令遍历会进入其中） */
+export function containsSensitivePath(abs: string, cwd: string, home: string): boolean {
+  if (isWithinWorkspace(abs, cwd)) return false;
+  const win = isWindowsPath(abs) || isWindowsPath(cwd) || isWindowsPath(home);
+  const ci = CASE_INSENSITIVE_FS || win;
+  const cAbs = canonicalForCompare(abs, ci, win);
+  if (win && isUnmappableWindowsNamespace(cAbs)) return true;
+  const rawHome = canonicalForCompare(home, false, win);
+  const rawHomePrefix = rawHome.endsWith("/") ? rawHome : rawHome + "/";
+  const rawTargets = [
+    ...HOME_SENSITIVE_DIRS.map((d) => rawHomePrefix + d),
+    ...HOME_SENSITIVE_FILES.map((f) => rawHomePrefix + f),
+    ...SYSTEM_SENSITIVE_PREFIXES,
+  ];
+  return rawTargets.some((rawTarget) => {
+    if (isWithinWorkspace(rawTarget, cwd)) return false;
+    const cTarget = canonicalForCompare(rawTarget, ci, win);
+    return isStrictAncestor(cAbs, cTarget);
+  });
 }
 
 /**
