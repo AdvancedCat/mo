@@ -18,6 +18,7 @@ import {
   READONLY_TOOLS,
   WRAPPER_COMMANDS,
   WRITE_REDIRECT_OPS,
+  containsSensitivePath,
   isSensitivePath,
   isWithinWorkspace,
   normalizePath,
@@ -75,7 +76,9 @@ export function evaluateCall(toolName: string, input: unknown, ctx: PolicyContex
       const rawPath = (input as { path?: unknown } | null)?.path;
       if (typeof rawPath === "string" && rawPath.trim().length > 0) {
         const abs = resolveToolPath(ctx.cwd, rawPath);
-        if (isSensitivePath(abs, ctx.cwd, ctx.home)) return ask("ask:sensitive-read");
+        if (isSensitivePath(abs, ctx.cwd, ctx.home) || containsSensitivePath(abs, ctx.cwd, ctx.home)) {
+          return ask("ask:sensitive-read");
+        }
       }
       return allow("allowlist:readonly-tool");
     }

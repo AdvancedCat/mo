@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { displayToolPath, resolveToolPath } from "../src/tools/path.ts";
 
 /** cwd 基准：所有解析/展示用例共用（平台差异交给 node:path） */
@@ -24,13 +23,11 @@ describe("resolveToolPath", () => {
   });
 
   it("cwd 本身是相对路径时先规范化再解析", () => {
-    const dir = mkdtempSync(join(tmpdir(), "mo-path-rel-"));
-    try {
-      // 相对 cwd 只要落在 dir 内即可验证「基于 cwd 而非进程 cwd」这一半语义
-      expect(resolveToolPath(dir, "a.ts")).toBe(join(dir, "a.ts"));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const relCwd = join("relative-dir", "workspace");
+    const resolved = resolveToolPath(relCwd, "src/a.ts");
+    expect(isAbsolute(resolved)).toBe(true);
+    expect(resolved).toBe(resolve(relCwd, "src/a.ts"));
+    expect(displayToolPath(relCwd, resolved)).toBe("src/a.ts");
   });
 });
 

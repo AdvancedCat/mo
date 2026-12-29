@@ -25,7 +25,7 @@ export interface GrepToolOptions {
 
 export class GrepTool implements Tool {
   readonly name = "grep";
-  readonly description = `Search file contents with a regular expression, returning matching lines as \`path:lineNumber:line\`. Matched paths are relative to the working directory (absolute when the search root lies outside it), so you can pass them straight to str_replace_editor view. Read-only; node_modules, .git and traces are always skipped.
+  readonly description = `Search file contents with a regular expression, returning matching lines as \`path:lineNumber:line\`. Matched paths are relative to the working directory (absolute for files outside it), so you can pass them straight to str_replace_editor view. Read-only; node_modules, .git and traces are always skipped.
 
 Usage notes:
 - \`pattern\` is a JavaScript regular expression; invalid syntax is reported so you can fix it.

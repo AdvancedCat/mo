@@ -139,6 +139,36 @@ describe("str_replace_editor · 路径与参数", () => {
     expect(abs.content).toContain("rel");
   });
 
+  it("反馈文案遵循 displayToolPath 契约：cwd 内输出相对路径，cwd 外输出绝对路径", async () => {
+    const created = await tool.invoke({ command: "create", path: "sub-new.ts", file_text: "const x = 1;\n" });
+    expect(created.isError).toBeFalsy();
+    expect(created.content).toBe("File created successfully at: sub-new.ts");
+
+    await tool.invoke({ command: "view", path: join(dir, "sub-new.ts") });
+    const replaced = await tool.invoke({
+      command: "str_replace",
+      path: join(dir, "sub-new.ts"),
+      old_str: "const x = 1;",
+      new_str: "const x = 2;",
+    });
+    expect(replaced.content).toBe("Replaced 1 occurrence in sub-new.ts.");
+
+    const missingParent = await tool.invoke({ command: "create", path: "nested/dir/a.ts", file_text: "x" });
+    expect(missingParent.isError).toBe(true);
+    expect(missingParent.content).toContain("Parent directory does not exist: nested/dir.");
+    expect(missingParent.content).toContain("mkdir -p nested/dir");
+
+    const outside = mkdtempSync(join(tmpdir(), "mo-edit-out-"));
+    try {
+      const outFile = join(outside, "ext.ts");
+      const extCreate = await tool.invoke({ command: "create", path: outFile, file_text: "hello\n" });
+      expect(extCreate.isError).toBeFalsy();
+      expect(extCreate.content).toBe(`File created successfully at: ${outFile}`);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it("未知 command 与缺 path 给 usage 错误", async () => {
     const bad = await tool.invoke({ command: "delete", path: "x" });
     expect(bad.isError).toBe(true);

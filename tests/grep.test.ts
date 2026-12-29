@@ -98,6 +98,27 @@ describe("GrepTool", () => {
     }
   });
 
+  it("目录搜索配含斜杠 glob 时：过滤按相对搜索根，输出按 cwd 视角（两者分离）", async () => {
+    const dir = setupFixture();
+    try {
+      mkdirSync(join(dir, "src", "core"), { recursive: true });
+      writeFileSync(join(dir, "src", "core", "inner.ts"), "const alpha = 42;\n");
+      const tool = new GrepTool({ cwd: dir });
+
+      // 相对搜索根 `src` 匹配 `core/*.ts`，输出带 cwd 前缀 `src/core/inner.ts`，并排除 `src/a.ts`
+      const hit = await tool.invoke({ pattern: "alpha", path: "src", glob: "core/*.ts" });
+      expect(hit.isError).toBeUndefined();
+      expect(hit.content.trim()).toBe("src/core/inner.ts:1:const alpha = 42;");
+
+      // 带搜索根前缀的 `src/core/*.ts` 相对 `src` 不匹配——锁死过滤口径不是 display 路径
+      const miss = await tool.invoke({ pattern: "alpha", path: "src", glob: "src/core/*.ts" });
+      expect(miss.isError).toBeUndefined();
+      expect(miss.content).toContain("No matches");
+    } finally {
+      cleanup(dir);
+    }
+  });
+
   it("绝对路径搜索根可用：cwd 内输出相对路径，cwd 外输出绝对路径", async () => {
     const dir = setupFixture();
     const outside = mkdtempSync(join(tmpdir(), "mo-grep-out-"));

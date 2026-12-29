@@ -174,6 +174,29 @@ describe("GlobTool", () => {
     }
   });
 
+  it("搜索根是 cwd 上级目录时混合输出：cwd 内用相对路径，cwd 外用绝对路径", async () => {
+    const parent = mkdtempSync(join(tmpdir(), "mo-glob-parent-"));
+    try {
+      const repo = join(parent, "repo");
+      const sibling = join(parent, "sibling");
+      mkdirSync(join(repo, "src"), { recursive: true });
+      mkdirSync(sibling, { recursive: true });
+      writeFileSync(join(repo, "src", "in.ts"), "x");
+      writeFileSync(join(sibling, "out.ts"), "x");
+
+      const tool = new GlobTool({ cwd: repo });
+      const out = await tool.invoke({ pattern: "**/*.ts", path: ".." });
+      expect(out.isError).toBeUndefined();
+      expect(out.content.split("\n")).toEqual([
+        join(sibling, "out.ts"),
+        "src/in.ts",
+      ]);
+    } finally {
+      const { rmSync } = await import("node:fs");
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   it("空 pattern 报错", async () => {
     const dir = setupFixture();
     try {

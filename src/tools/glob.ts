@@ -52,7 +52,7 @@ export interface GlobToolOptions {
 
 export class GlobTool implements Tool {
   readonly name = "glob";
-  readonly description = `Fast file pattern matching tool. Returns file paths (not contents) matching a glob pattern, sorted, capped at ${MAX_RESULTS} results. Paths are relative to the working directory, or absolute when the search root lies outside it.
+  readonly description = `Fast file pattern matching tool. Returns file paths (not contents) matching a glob pattern, sorted, capped at ${MAX_RESULTS} results. Paths are relative to the working directory, or absolute for files outside it.
 
 Usage notes:
 - Pattern syntax: \`**\` matches across directory separators (e.g. \`**/*.ts\` finds .ts files at any depth), \`*\` matches within one path segment, \`?\` matches one character. The pattern is matched against paths relative to \`path\`.

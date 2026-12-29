@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { evaluateCall } from "../src/permissions/policy.ts";
+import { containsSensitivePath, isSensitivePath, isWithinWorkspace } from "../src/permissions/rules.ts";
 
 const ctx = { cwd: "/work/repo", home: "/home/u" };
 const bash = (command: string) => evaluateCall("bash", { command }, ctx);
@@ -184,6 +185,40 @@ describe("非 bash 工具类别", () => {
       kind: "allow",
       ruleId: "allowlist:editor-tool",
     });
+  });
+
+  it("目录搜索根是敏感路径的祖先（如 home 或 /）时降为 ask（防遍历进入 ~/.ssh 等）", () => {
+    expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("grep", { pattern: "BEGIN", path: "/home/u" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("grep", { pattern: "BEGIN", path: "/" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/.config" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/Library" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    // cwd 在 home 下时，`..` 回到 home 同样会覆盖 ~/.ssh → ask
+    const underHome = { cwd: "/home/u/repo", home: "/home/u" };
+    expect(evaluateCall("grep", { pattern: "x", path: ".." }, underHome)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    // 但若 cwd 是 /home/u/code/repo，`..` 为 /home/u/code，不含敏感子项 → allow
+    const deepUnderHome = { cwd: "/home/u/code/repo", home: "/home/u" };
+    expect(evaluateCall("grep", { pattern: "x", path: ".." }, deepUnderHome)).toEqual({ kind: "allow", ruleId: "allowlist:readonly-tool" });
+  });
+
+  it("敏感路径判定兼容 Windows 分隔符与大小写不敏感文件系统", () => {
+    // Windows 原生反斜杠与大小写混合路径
+    expect(isSensitivePath("C:\\Users\\u\\.ssh\\config", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(isSensitivePath("C:\\Users\\u\\.SSH\\id_rsa", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(containsSensitivePath("C:\\Users\\u", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(containsSensitivePath("C:\\Users\\u\\Library", "C:\\work\\repo", "C:\\Users\\u")).toBe(true);
+    expect(isWithinWorkspace("C:\\work\\repo\\src\\a.ts", "C:\\work\\repo")).toBe(true);
+    expect(isWithinWorkspace("C:\\work\\repo2\\a.ts", "C:\\work\\repo")).toBe(false);
+
+    // macOS / Windows 大小写不敏感文件系统上的 POSIX 大小写变体
+    if (process.platform === "darwin" || process.platform === "win32") {
+      expect(evaluateCall("grep", { pattern: ".", path: "/home/u/.SSH/id_rsa" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+      expect(evaluateCall("str_replace_editor", { command: "create", path: "/ETC/hosts" }, ctx)).toMatchObject({
+        kind: "deny",
+        ruleId: "danger:write-sensitive-path",
+      });
+      expect(evaluateCall("glob", { pattern: "**/*", path: "/home/u/LIBRARY" }, ctx)).toEqual({ kind: "ask", ruleId: "ask:sensitive-read" });
+    }
   });
 
   it("未知/插件工具 → ask（fail-closed 到人工）", () => {

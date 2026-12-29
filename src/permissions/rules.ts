@@ -110,22 +110,73 @@ export function normalizePath(p: string, cwd: string, home: string): string {
   return "/" + parts.join("/");
 }
 
+/** 大小写不敏感平台（macOS 默认 APFS 与 Windows）：避免 .SSH / /ETC 大小写变体绕过敏感路径判定 */
+const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
+
+/** 是否为 Windows 盘符或反斜杠路径（确保跨平台单测也能验证 Windows 语义） */
+function isWindowsPath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) || p.includes("\\");
+}
+
+/** 权限比较口径归一：统一 `/` 分隔、去除非根尾随 `/`；大小写不敏感场景统一转小写 */
+function canonicalForCompare(p: string, caseInsensitive: boolean): string {
+  let s = p.replaceAll("\\", "/");
+  while (s.length > 1 && s.endsWith("/") && !/^[A-Za-z]:\/$/.test(s)) {
+    s = s.slice(0, -1);
+  }
+  return caseInsensitive ? s.toLowerCase() : s;
+}
+
+/** 判定 dir 是否为 target 的严格祖先目录（双方均已经 canonicalForCompare 归一） */
+function isStrictAncestor(dir: string, target: string): boolean {
+  const prefix = dir.endsWith("/") ? dir : dir + "/";
+  return target !== dir && target.startsWith(prefix);
+}
+
 /** 判定绝对路径是否落在 cwd 之内（agent 被授权操作的工作区，Codex workspace-write 同款语义） */
 export function isWithinWorkspace(abs: string, cwd: string): boolean {
-  if (abs === cwd) return true;
-  return abs.startsWith(cwd.endsWith("/") ? cwd : cwd + "/");
+  const ci = CASE_INSENSITIVE_FS || isWindowsPath(abs) || isWindowsPath(cwd);
+  const a = canonicalForCompare(abs, ci);
+  const c = canonicalForCompare(cwd, ci);
+  if (a === c) return true;
+  return a.startsWith(c.endsWith("/") ? c : c + "/");
 }
 
 /** 敏感路径判定：工作区内豁免（工作区是授权范围），否则匹配家目录敏感项与系统前缀 */
 export function isSensitivePath(abs: string, cwd: string, home: string): boolean {
   if (isWithinWorkspace(abs, cwd)) return false;
-  if (abs.startsWith(home + "/")) {
-    const rel = abs.slice(home.length + 1);
-    if (HOME_SENSITIVE_DIRS.some((d) => rel === d || rel.startsWith(d + "/"))) return true;
-    if (HOME_SENSITIVE_FILES.includes(rel)) return true;
+  const ci = CASE_INSENSITIVE_FS || isWindowsPath(abs) || isWindowsPath(cwd) || isWindowsPath(home);
+  const cAbs = canonicalForCompare(abs, ci);
+  const cHome = canonicalForCompare(home, ci);
+  const homePrefix = cHome.endsWith("/") ? cHome : cHome + "/";
+  if (cAbs.startsWith(homePrefix)) {
+    const rel = cAbs.slice(homePrefix.length);
+    if (HOME_SENSITIVE_DIRS.some((d) => {
+      const cd = canonicalForCompare(d, ci);
+      return rel === cd || rel.startsWith(cd + "/");
+    })) return true;
+    if (HOME_SENSITIVE_FILES.some((f) => rel === canonicalForCompare(f, ci))) return true;
     return false;
   }
-  return SYSTEM_SENSITIVE_PREFIXES.some((p) => abs === p || abs.startsWith(p + "/"));
+  return SYSTEM_SENSITIVE_PREFIXES.some((p) => {
+    const cp = canonicalForCompare(p, ci);
+    return cAbs === cp || cAbs.startsWith(cp + "/");
+  });
+}
+
+/** 判定目录路径是否为任一工作区外敏感路径的祖先（目录搜索工具 glob/grep 递归遍历会进入其中） */
+export function containsSensitivePath(abs: string, cwd: string, home: string): boolean {
+  if (isWithinWorkspace(abs, cwd)) return false;
+  const ci = CASE_INSENSITIVE_FS || isWindowsPath(abs) || isWindowsPath(cwd) || isWindowsPath(home);
+  const cAbs = canonicalForCompare(abs, ci);
+  const cHome = canonicalForCompare(home, ci);
+  const homePrefix = cHome.endsWith("/") ? cHome : cHome + "/";
+  const targets = [
+    ...HOME_SENSITIVE_DIRS.map((d) => homePrefix + canonicalForCompare(d, ci)),
+    ...HOME_SENSITIVE_FILES.map((f) => homePrefix + canonicalForCompare(f, ci)),
+    ...SYSTEM_SENSITIVE_PREFIXES.map((p) => canonicalForCompare(p, ci)),
+  ];
+  return targets.some((target) => !isWithinWorkspace(target, cwd) && isStrictAncestor(cAbs, target));
 }
 
 /**
