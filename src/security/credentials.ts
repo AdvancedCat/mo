@@ -189,13 +189,10 @@ function collectDotEnvCredentials(dirs: readonly string[]): string[] {
   return values;
 }
 
-/** 将多行凭证替换为保留原换行数的占位文本，确保 grep / editor view 行号不漂移 */
+/** 将多行凭证替换为保留原换行符与行数的占位文本，且不为末尾空段额外生成占位符，确保 grep / view 行号与下一行不漂移 */
 function multilinePlaceholderFor(secret: string): string {
   if (!secret.includes("\n") && !secret.includes("\r")) return REDACTED_PLACEHOLDER;
-  return secret
-    .split(/\r\n|\n|\r/)
-    .map(() => REDACTED_PLACEHOLDER)
-    .join("\n");
+  return secret.replace(/[^\r\n]+/g, REDACTED_PLACEHOLDER);
 }
 
 /** 判断 UTF-16 code unit 是否为高代理项（避免在代理对中间切分导致 emoji 乱码） */
@@ -336,6 +333,8 @@ export class CredentialRedactor {
       case "session/start":
         return {
           ...d,
+          ...(typeof d.model === "string" ? { model: this.redactText(d.model) } : {}),
+          ...(typeof d.cwd === "string" ? { cwd: this.redactText(d.cwd) } : {}),
           ...(typeof d.systemPrompt === "string" ? { systemPrompt: this.redactText(d.systemPrompt) } : {}),
           ...(typeof d.baseUrl === "string" ? { baseUrl: this.redactText(d.baseUrl) } : {}),
         };
@@ -368,7 +367,18 @@ export class CredentialRedactor {
       case "compaction/end":
         return { ...d, ...(typeof d.summary === "string" ? { summary: this.redactText(d.summary) } : {}) };
       case "subagent/started":
-        return { ...d, ...(typeof d.prompt === "string" ? { prompt: this.redactText(d.prompt) } : {}) };
+        return {
+          ...d,
+          ...(typeof d.prompt === "string" ? { prompt: this.redactText(d.prompt) } : {}),
+          ...(typeof d.subTracePath === "string" ? { subTracePath: this.redactText(d.subTracePath) } : {}),
+          ...(typeof d.model === "string" ? { model: this.redactText(d.model) } : {}),
+        };
+      case "subagent/end":
+        // 兼容旧版 subagent/end 可能残留的未截断 text 字段，保留统计字段豁免
+        return {
+          ...d,
+          ...(typeof d.text === "string" ? { text: this.redactText(d.text) } : {}),
+        };
       case "agent/error":
         return { ...d, ...(typeof d.message === "string" ? { message: this.redactText(d.message) } : {}) };
       case "turn/start":
@@ -377,7 +387,6 @@ export class CredentialRedactor {
       case "session/fork":
       case "state/reset":
       case "compaction/start":
-      case "subagent/end":
         return { ...d };
       default:
         // 未知扩展事件：仅脱敏字符串值与数值载荷，保留对象键不破坏未知 schema
@@ -394,6 +403,8 @@ export class CredentialRedactor {
     switch (type) {
       case "session/start":
         return (
+          (typeof d.model === "string" && this.containsKnownCredential(d.model)) ||
+          (typeof d.cwd === "string" && this.containsKnownCredential(d.cwd)) ||
           (typeof d.systemPrompt === "string" && this.containsKnownCredential(d.systemPrompt)) ||
           (typeof d.baseUrl === "string" && this.containsKnownCredential(d.baseUrl))
         );
@@ -420,7 +431,14 @@ export class CredentialRedactor {
       case "compaction/end":
         return typeof d.summary === "string" && this.containsKnownCredential(d.summary);
       case "subagent/started":
-        return typeof d.prompt === "string" && this.containsKnownCredential(d.prompt);
+        return (
+          (typeof d.prompt === "string" && this.containsKnownCredential(d.prompt)) ||
+          (typeof d.subTracePath === "string" && this.containsKnownCredential(d.subTracePath)) ||
+          (typeof d.model === "string" && this.containsKnownCredential(d.model))
+        );
+      case "subagent/end":
+        // 兼容旧日志 subagent/end 历史残留的 text 字段
+        return typeof d.text === "string" && this.containsKnownCredential(d.text);
       case "agent/error":
         return typeof d.message === "string" && this.containsKnownCredential(d.message);
       case "turn/start":
@@ -429,7 +447,6 @@ export class CredentialRedactor {
       case "session/fork":
       case "state/reset":
       case "compaction/start":
-      case "subagent/end":
         return false;
       default:
         return this.preservingKeysContainsKnownCredential(d);
@@ -558,12 +575,33 @@ export class CredentialRedactor {
         }
 
         if (earliestIdx !== -1) {
-          // 非 flush 阶段：若存在任何 pos <= earliestIdx 使 pending.slice(pos) 是某条已知凭证的严格前缀
-          // （覆盖共享前缀与短凭证嵌在长凭证中段的情况），则必须等待后续 chunk 确定最长匹配，不能提前替换
+          // 将与 [earliestIdx, mergeEnd) 重叠的所有完整匹配区间归并，防止短匹配切碎不同起点的重叠长凭证
+          let mergeEnd = earliestIdx + longestMatchLen;
+          let expanded = true;
+          while (expanded) {
+            expanded = false;
+            for (const secret of secrets) {
+              let searchFrom = earliestIdx;
+              while (searchFrom < mergeEnd) {
+                const idx = pending.indexOf(secret, searchFrom);
+                if (idx === -1 || idx >= mergeEnd) break;
+                if (idx + secret.length > mergeEnd) {
+                  mergeEnd = idx + secret.length;
+                  expanded = true;
+                }
+                searchFrom = idx + 1;
+              }
+            }
+          }
+
+          // 非 flush 阶段：若存在任何 pos < mergeEnd 使 pending.slice(pos) 是某条已知凭证的严格前缀
+          // （覆盖同起点共享前缀、短凭证居中、以及跨起点部分重叠如 `token=demo` + `demo-xxxx`），
+          // 必须等待后续 chunk 确定完整重叠区间，不能提前切碎输出
           if (!final) {
             let blockerPos = -1;
             const scanStart = Math.max(0, pending.length - this.maxSecretLength + 1);
-            for (let pos = scanStart; pos <= earliestIdx; pos++) {
+            const scanEnd = Math.min(mergeEnd, pending.length);
+            for (let pos = scanStart; pos < scanEnd; pos++) {
               const tail = pending.slice(pos);
               if (secrets.some((secret) => secret.length > tail.length && secret.startsWith(tail))) {
                 blockerPos = pos;
@@ -571,7 +609,7 @@ export class CredentialRedactor {
               }
             }
             if (blockerPos !== -1) {
-              let safeEnd = Math.min(blockerPos, Math.max(0, pending.length - holdBack));
+              let safeEnd = Math.min(earliestIdx, blockerPos, Math.max(0, pending.length - holdBack));
               if (safeEnd > 0 && isHighSurrogate(pending.charCodeAt(safeEnd - 1))) safeEnd -= 1;
               if (safeEnd > 0) {
                 emitted += pending.slice(0, safeEnd);
@@ -580,9 +618,9 @@ export class CredentialRedactor {
               break;
             }
           }
-          // 最长匹配已确定：输出匹配前安全前缀 + 占位符
+          // 重叠区间已确定：整体替换为占位符
           emitted += pending.slice(0, earliestIdx) + REDACTED_PLACEHOLDER;
-          pending = pending.slice(earliestIdx + longestMatchLen);
+          pending = pending.slice(mergeEnd);
           continue;
         }
 

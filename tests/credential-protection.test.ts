@@ -978,18 +978,20 @@ describe("GPT 评审阻断项回归测试（#1–#11）", () => {
     expect(msg).toContain(`--api-key=${REDACTED_PLACEHOLDER}`);
   });
 
-  it("#8 已脱敏 baseUrl 恢复时禁止使用占位符连接，匹配原端点允许安全重绑定", () => {
-    const redactor = new CredentialRedactor(["local"]);
-    const redactedStored = redactor.redactText("http://localhost:8080");
-    expect(redactedStored).toBe(`http://${REDACTED_PLACEHOLDER}host:8080`);
+  it("#8 已脱敏 baseUrl 恢复时一律显式拒绝（防占位符连接与不同端点脱敏碰撞）", () => {
+    const redactor = new CredentialRedactor(["tenant01", "tenant02"]);
+    const redactedStored = redactor.redactText("https://tenant01.example");
+    expect(redactedStored).toBe(`https://${REDACTED_PLACEHOLDER}.example`);
 
-    // 传回匹配原端点：允许重绑定为真实地址
-    const rebound = resolveResumedBaseUrl(redactedStored, "http://localhost:8080", "https://default.example", redactor);
-    expect(rebound).toEqual({ ok: true, baseUrl: "http://localhost:8080" });
+    // 即使传入脱敏后字符串相同的另一端点 tenant02，也不能凭有损脱敏结果放行
+    const collision = resolveResumedBaseUrl(redactedStored, "https://tenant02.example", "https://default.example", redactor);
+    expect(collision.ok).toBe(false);
 
-    // 未传且默认端点不匹配：显式拒绝，绝不返回含 [REDACTED] 的损坏地址
-    const rejected = resolveResumedBaseUrl(redactedStored, undefined, "https://default.example", redactor);
-    expect(rejected.ok).toBe(false);
+    // 传回原端点或省略参数同样显式拒绝，绝不把占位符作为真实地址连接
+    const same = resolveResumedBaseUrl(redactedStored, "https://tenant01.example", "https://default.example", redactor);
+    expect(same.ok).toBe(false);
+    const omitted = resolveResumedBaseUrl(redactedStored, undefined, "https://default.example", redactor);
+    expect(omitted.ok).toBe(false);
   });
 
   it("#9 动态工具参数中的数值标量凭证在写入与旧日志预检中均被保护，协议统计数字不受影响", async () => {
@@ -1050,5 +1052,90 @@ describe("GPT 评审阻断项回归测试（#1–#11）", () => {
     assertNoSecretInText(block.inputError!, FAKE_SECRET, "raw-json-err-full");
     assertNoSecretInText(block.inputError!, FAKE_SECRET.slice(0, 8), "raw-json-err-prefix");
     expect(block.inputError).toContain(REDACTED_PLACEHOLDER);
+  });
+
+  it("复核回归：旧版 subagent/end.text 与动态绑定字段（session/start.model、subagent/started）均被脱敏与预检覆盖", async () => {
+    const cwd = makeTempProject();
+    const redactor = new CredentialRedactor([FAKE_SECRET]);
+
+    // ① 写入脱敏：session/start.model 与 subagent/started.model/subTracePath 均脱敏
+    const liveLog = new EventLog(null, { redactor });
+    startSession(liveLog, {
+      sessionId: "s-bind",
+      providerName: "p",
+      model: FAKE_SECRET,
+      cwd,
+      mode: "repl",
+      systemPrompt: "sys",
+      credentialProtection: { version: CREDENTIAL_PROTECTION_VERSION },
+    });
+    liveLog.append("subagent/started", {
+      prompt: "task",
+      subTracePath: `/tmp/${FAKE_SECRET}.jsonl`,
+      model: FAKE_SECRET,
+      tools: [],
+    });
+    assertNoSecretInEvents(liveLog.persisted(), FAKE_SECRET, "dynamic-binding-fields");
+
+    // ② 旧日志预检：兼容旧版 subagent/end 残留的 text 字段以及 session/start.model
+    const legacyPath = join(cwd, "traces", "legacy-sub-text.jsonl");
+    const rawLog = new EventLog(legacyPath);
+    startSession(rawLog, {
+      sessionId: "s-old-sub",
+      providerName: "p",
+      model: FAKE_SECRET,
+      cwd,
+      mode: "repl",
+      systemPrompt: "sys",
+    });
+    rawLog.append("subagent/end", {
+      reason: "completed",
+      modelCalls: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      text: `middle ${FAKE_SECRET} end`,
+    });
+    const pre = await preflightTraceCredentials({
+      action: "fork",
+      filePath: legacyPath,
+      redactor,
+      interactive: false,
+      stderr: { write: () => {} },
+    });
+    expect(pre.allowed).toBe(false);
+    expect(pre.inspection.hitsByType).toEqual({ "session/start": 1, "subagent/end": 1 });
+  });
+
+  it("复核回归：grep 保持原文正则匹配语义，且带末尾换行的多行凭证不污染下一行源码", async () => {
+    const cwd = makeTempProject();
+    const trailingNewlineSecret = ["BEGIN-SYNTH-NL", "midSecret87654321", "END-SYNTH-NL"].join("\n") + "\n";
+    writeFileSync(
+      join(cwd, "sample.txt"),
+      `TOKEN=${FAKE_SECRET}\n${trailingNewlineSecret}after-marker\n`,
+      "utf8",
+    );
+    const redactor = new CredentialRedactor([FAKE_SECRET, trailingNewlineSecret]);
+
+    // 原文匹配 `^TOKEN=[A-Za-z0-9_]+$` 应命中，输出为脱敏值；搜 `REDACTED` 不应误报
+    const grep = new GrepTool({ cwd, redactor });
+    const hit = await grep.invoke({ pattern: "^TOKEN=[A-Za-z0-9_]+$", path: "sample.txt" });
+    expect(hit.content).toBe(`sample.txt:1:TOKEN=${REDACTED_PLACEHOLDER}`);
+    const noFalsePositive = await grep.invoke({ pattern: "REDACTED", path: "sample.txt" });
+    expect(noFalsePositive.content).toContain("No matches");
+
+    // 末尾带换行的多行凭证后紧接 after-marker：第 5 行保持干净，不被拼上 [REDACTED]
+    const afterHit = await grep.invoke({ pattern: "^after-marker$", path: "sample.txt" });
+    expect(afterHit.content).toBe("sample.txt:5:after-marker");
+    const viewOut = await new StrReplaceEditorTool({ cwd, redactor }).invoke({ command: "view", path: "sample.txt" });
+    assertNoSecretInText(viewOut.content, "midSecret87654321", "view-trailing-nl");
+    expect(viewOut.content).toContain("     5\tafter-marker");
+  });
+
+  it("复核回归：流式跨起点部分重叠凭证（token=demo 与 demo-abcdef987654）归并脱敏不泄露长凭证尾巴", () => {
+    const r = new CredentialRedactor(["token=demo", "demo-abcdef987654"]);
+    const s = r.createStreamRedactor();
+    const out = s.push("before ") + s.push("token=demo") + s.push("-abcdef987654") + s.push(" after") + s.flush();
+    assertNoSecretInText(out, "abcdef987654", "stream-overlap-tail");
+    expect(out).toBe(`before ${REDACTED_PLACEHOLDER} after`);
   });
 });

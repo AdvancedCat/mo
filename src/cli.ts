@@ -108,10 +108,10 @@ export async function preflightTraceCredentials(opts: TracePreflightOptions): Pr
 }
 
 /**
- * 恢复/分叉的端点解析与重绑定校验（ADR-0010）：
+ * 恢复/分叉的端点解析与校验（ADR-0010，遵循验证三律 3「要么沿用、要么显式拒绝」）：
  * - 原会话 baseUrl 不含脱敏占位符：沿用既有策略（显式传入不同值拒绝，否则沿用原值）。
- * - 原会话 baseUrl 含 [REDACTED]（例如内嵌认证密码或与已知凭证重合被脱敏）：
- *   绝不把占位符当真实连接地址；仅当候选真实端点脱敏后与原记录精确匹配时允许重绑定，否则显式拒绝。
+ * - 原会话 baseUrl 含 [REDACTED]：有损脱敏结果无法唯一验证原端点身份（不同端点脱敏后可能碰撞），
+ *   禁止把占位符当真实地址，也禁止凭脱敏串相等放行——一律显式拒绝恢复/分叉，要求新开会话。
  */
 export function resolveResumedBaseUrl(
   startBaseUrl: string | undefined,
@@ -123,15 +123,11 @@ export function resolveResumedBaseUrl(
     return { ok: true, baseUrl: currentBaseUrl };
   }
   if (startBaseUrl.includes(REDACTED_PLACEHOLDER)) {
-    const candidate = argBaseUrl ?? currentBaseUrl;
-    if (!candidate.includes(REDACTED_PLACEHOLDER) && redactor.redactText(candidate) === startBaseUrl) {
-      return { ok: true, baseUrl: candidate };
-    }
     return {
       ok: false,
       message:
-        `恢复/分叉无法直接沿用已脱敏的端点：${startBaseUrl}。\n` +
-        `（禁止将占位符作为真实连接地址；请传入与原会话匹配的 --base-url / MO_BASE_URL，或新开会话）`,
+        `恢复/分叉拒绝沿用已脱敏的端点：${startBaseUrl}。\n` +
+        `（脱敏后的占位符无法唯一验证原端点身份，且禁止以占位符建立连接；请新开会话）`,
     };
   }
   if (argBaseUrl !== undefined && argBaseUrl !== startBaseUrl) {
@@ -302,8 +298,14 @@ async function main(): Promise<void> {
    *  显式 --model 与原模型不同时明确拒绝——静默切换会让 systemPrompt 的模型声明
    *  与实际 provider 不符且事件流无审计记录 */
   const applySessionModel = (start: { model?: string }): void => {
+    if (start.model !== undefined && start.model.includes(REDACTED_PLACEHOLDER)) {
+      process.stderr.write(`恢复/分叉拒绝沿用已脱敏的模型名：${start.model}。\n（无法唯一验证原会话绑定模型；请新开会话）\n`);
+      process.exit(2);
+    }
     if (args.model !== undefined && start.model !== undefined && args.model !== start.model) {
-      process.stderr.write(`恢复/分叉不支持切换模型：原会话是 ${start.model}，传入 --model ${args.model}。\n（日志=事实：systemPrompt 与事件流都绑定原模型；确需换模型请开新会话）\n`);
+      const safeOrig = redactor.redactText(start.model);
+      const safeArg = redactor.redactText(args.model);
+      process.stderr.write(`恢复/分叉不支持切换模型：原会话是 ${safeOrig}，传入 --model ${safeArg}。\n（日志=事实：systemPrompt 与事件流都绑定原模型；确需换模型请开新会话）\n`);
       process.exit(2);
     }
     if (start.model !== undefined) model = start.model;
@@ -339,6 +341,12 @@ async function main(): Promise<void> {
       presetName = start.preset.name;
     }
   };
+
+  // 防误配：若 model 本身命中已知凭证（如误把 API key 填进 MO_MODEL），启动前显式拒绝，避免把占位符写入绑定字段
+  if (!args.resumeFile && !args.forkFile && redactor.containsKnownCredential(model)) {
+    process.stderr.write("启动被拒绝：当前模型配置（--model / MO_MODEL）包含已知凭证值，请检查配置。\n");
+    process.exit(2);
+  }
 
   const isInteractive = args.prompt === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true;
 
