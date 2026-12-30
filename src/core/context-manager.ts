@@ -22,6 +22,7 @@ import { deriveMessages } from "./derive.ts";
 import { BlockAssembler } from "./block-assembler.ts";
 import type { AssistantMessageData, EventEnvelope, Message } from "./types.ts";
 import type { GenerateRequest, ModelProvider } from "../provider/types.ts";
+import type { CredentialRedactor } from "../security/credentials.ts";
 
 /** 摘要生成函数：CLI 注入 provider 实现；独立成缝是为了测试与未来换摘要策略 */
 export type SummarizeFn = (conversation: string, signal?: AbortSignal) => Promise<string>;
@@ -35,6 +36,8 @@ export interface ContextManagerOptions {
   minDroppedChars?: number;
   /** 摘要生成器（必填：由 CLI 用 provider 实现） */
   summarize: SummarizeFn;
+  /** 可选已知凭证脱敏器（ADR-0010）：摘要序列化 300/400 字符切片前与摘要产物落盘前脱敏 */
+  redactor?: CredentialRedactor;
 }
 
 /** 默认阈值（导出供 cli 装配层引用——M2 round6 记录的两处字面量收敛：单一事实来源） */
@@ -43,17 +46,22 @@ export const DEFAULT_KEEP_CHARS = 60_000;
 const DEFAULT_MIN_DROPPED_CHARS = 2_000;
 
 /** 旧上下文序列化给摘要模型：文本全量、工具调用与结果截断（细节进不了摘要也不该进） */
-function serializeForSummary(messages: readonly Message[]): string {
+function serializeForSummary(messages: readonly Message[], redactor?: CredentialRedactor): string {
+  const redact = (s: string): string => (redactor ? redactor.redactText(s) : s);
   const lines: string[] = [];
   for (const m of messages) {
     if (typeof m.content === "string") {
-      lines.push(`${m.role}: ${m.content}`);
+      lines.push(`${m.role}: ${redact(m.content)}`);
       continue;
     }
     for (const b of m.content) {
-      if (b.type === "text") lines.push(`${m.role}: ${b.text}`);
-      else if (b.type === "tool_use") lines.push(`${m.role} (tool_use ${b.name}): ${JSON.stringify(b.input).slice(0, 300)}`);
-      else lines.push(`tool_result (${b.toolUseId}): ${b.isError ? "[ERROR] " : ""}${b.content.slice(0, 400)}`);
+      if (b.type === "text") lines.push(`${m.role}: ${redact(b.text)}`);
+      else if (b.type === "tool_use") {
+        const safeInput = redactor ? redactor.redactValue(b.input) : b.input;
+        lines.push(`${m.role} (tool_use ${b.name}): ${JSON.stringify(safeInput).slice(0, 300)}`);
+      } else {
+        lines.push(`tool_result (${b.toolUseId}): ${b.isError ? "[ERROR] " : ""}${redact(b.content).slice(0, 400)}`);
+      }
     }
   }
   return lines.join("\n");
@@ -75,6 +83,7 @@ export class ContextManager {
   private readonly keepChars: number;
   private readonly minDroppedChars: number;
   private readonly summarize: SummarizeFn;
+  private readonly redactor: CredentialRedactor | undefined;
 
   constructor(
     private log: EventLog,
@@ -84,6 +93,7 @@ export class ContextManager {
     this.keepChars = options.keepChars ?? DEFAULT_KEEP_CHARS;
     this.minDroppedChars = options.minDroppedChars ?? DEFAULT_MIN_DROPPED_CHARS;
     this.summarize = options.summarize;
+    this.redactor = options.redactor;
   }
 
   /** 派生当前消息序列；超限时先执行 compaction（事件入流）再重新派生 */
@@ -115,15 +125,16 @@ export class ContextManager {
 
     let summary: string;
     try {
-      summary = await this.summarize(serializeForSummary(dropped), signal);
+      summary = await this.summarize(serializeForSummary(dropped, this.redactor), signal);
     } catch (err) {
       if (signal?.aborted) throw err;
       this.log.append("agent/error", { stage: "compaction", message: `摘要生成失败，本轮跳过压缩：${String(err instanceof Error ? err.message : err)}` });
       return current;
     }
 
+    const safeSummary = this.redactor ? this.redactor.redactText(summary) : summary;
     this.log.append("compaction/end", {
-      summary: `[conversation compacted — earlier context summarized below]\n${summary}`,
+      summary: `[conversation compacted — earlier context summarized below]\n${safeSummary}`,
       cutSeq: cut,
       droppedMessages: dropped.length,
       keptMessages: current.length - dropped.length,

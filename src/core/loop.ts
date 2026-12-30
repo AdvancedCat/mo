@@ -16,6 +16,7 @@ import type { AssistantMessageData, StopReason, ToolUseBlock, TurnEndReason } fr
 import type { GenerateRequest, ModelProvider, ToolSchema } from "../provider/types.ts";
 import type { Tool } from "../tools/types.ts";
 import type { PermissionGate } from "../permissions/gate.ts";
+import type { CredentialRedactor, StreamTextRedactor } from "../security/credentials.ts";
 
 export interface LoopDeps {
   log: EventLog;
@@ -28,6 +29,8 @@ export interface LoopDeps {
   /** 一次 runTurn 内模型调用的兜底上限（stopping condition，默认 40） */
   maxIterations?: number;
   maxTokens?: number;
+  /** 已知凭证脱敏器（ADR-0010）：用于截断前脱敏、安全预览与流式广播尾部缓冲 */
+  redactor?: CredentialRedactor;
 }
 
 /** 执行一个回合：从 user 消息已在日志里开始，到 turn 结束为止 */
@@ -61,8 +64,20 @@ export async function runTurn(deps: LoopDeps, signal: AbortSignal): Promise<Turn
     }
 
     // ② 流式调用；chunk 只广播（渲染层实时显示），seq 记录派生关系
-    const assembler = new BlockAssembler();
+    const redactor = deps.redactor;
+    const assembler = new BlockAssembler(redactor ? (text) => redactor.redactText(text) : undefined);
     const chunkSeqs: number[] = [];
+    const streamBuffers = new Map<number, StreamTextRedactor>();
+    const flushTextBlock = (index: number) => {
+      const buf = streamBuffers.get(index);
+      if (!buf) return;
+      streamBuffers.delete(index);
+      const rest = buf.flush();
+      if (rest.length > 0) chunkSeqs.push(log.broadcast("assistant/chunk", { type: "text-delta", index, text: rest }).seq);
+    };
+    const flushAllTextBlocks = () => {
+      for (const index of [...streamBuffers.keys()]) flushTextBlock(index);
+    };
     try {
       const request: GenerateRequest = {
         system: deps.systemPrompt,
@@ -73,10 +88,26 @@ export async function runTurn(deps: LoopDeps, signal: AbortSignal): Promise<Turn
       };
       for await (const chunk of provider.stream(request)) {
         signal.throwIfAborted(); // 不全信 provider 的 abort 语义，循环自己兜一道（dsh 同款防线）
-        chunkSeqs.push(log.broadcast("assistant/chunk", chunk).seq);
+        if (redactor?.hasSecrets() && chunk.type === "text-delta") {
+          let buf = streamBuffers.get(chunk.index);
+          if (!buf) {
+            buf = redactor.createStreamRedactor();
+            streamBuffers.set(chunk.index, buf);
+          }
+          const safeText = buf.push(chunk.text);
+          if (safeText.length > 0) {
+            chunkSeqs.push(log.broadcast("assistant/chunk", { ...chunk, text: safeText }).seq);
+          }
+        } else {
+          if (chunk.type === "block-end") flushTextBlock(chunk.index);
+          else if (chunk.type === "finish") flushAllTextBlocks();
+          chunkSeqs.push(log.broadcast("assistant/chunk", chunk).seq);
+        }
         assembler.push(chunk);
       }
+      flushAllTextBlocks();
     } catch (err) {
+      flushAllTextBlocks();
       if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         return endTurn(log, "aborted");
       }
@@ -132,13 +163,15 @@ async function executeToolCall(
   stopReason: StopReason,
   signal: AbortSignal,
 ): Promise<void> {
-  const { log, gate, tools } = deps;
+  const { log, gate, tools, redactor } = deps;
 
   const writeResult = (content: string, isError: boolean, durationMs = 0, origin: "executed" | "cancelled" | "unknown" = "executed") => {
+    // ADR-0010：在 32k 兜底截断之前先脱敏，避免切点残留半截凭证
+    const safeContent = redactor ? redactor.redactText(content) : content;
     log.append("tool/result", {
       callId: use.id,
       toolName: use.name,
-      content: truncateResult(content),
+      content: truncateResult(safeContent),
       isError,
       durationMs,
       origin,
@@ -168,8 +201,10 @@ async function executeToolCall(
   }
 
   // 权限门禁（ADR-0007）：请求与决策都入日志（审计即 traceability）。
-  // M5：完整 input 传给 gate（规则引擎判定 bash 命令需要原文，不能依赖截断预览）
-  const inputPreview = JSON.stringify(use.input).slice(0, 200);
+  // M5：完整原文 input 传给 gate（规则引擎判定 bash 命令需要原文，绝不原地改写）；
+  // ADR-0010：供人看与入日志的 inputPreview 先对副本脱敏再截断 200 字符。
+  const safePreviewInput = redactor ? redactor.redactValue(use.input) : use.input;
+  const inputPreview = JSON.stringify(safePreviewInput).slice(0, 200);
   log.append("permission/request", { callId: use.id, toolName: use.name, inputPreview });
   let decision: Awaited<ReturnType<PermissionGate["request"]>>;
   try {

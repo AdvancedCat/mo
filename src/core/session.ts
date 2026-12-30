@@ -19,6 +19,8 @@ export interface SessionStartInfo {
   baseUrl?: string;
   /** 运行形态快照（可选：子会话不记录——子工具集已在 subagent/started 事件中） */
   preset?: SessionPresetSnapshot;
+  /** 已知凭证保护策略版本标记（ADR-0010，可选加法字段，不存任何凭证本身） */
+  credentialProtection?: { version: number };
 }
 
 export function startSession(log: EventLog, info: SessionStartInfo): void {
@@ -31,5 +33,6 @@ export function startSession(log: EventLog, info: SessionStartInfo): void {
     systemPrompt: info.systemPrompt,
     ...(info.baseUrl !== undefined ? { baseUrl: info.baseUrl } : {}),
     ...(info.preset !== undefined ? { preset: info.preset } : {}),
+    ...(info.credentialProtection !== undefined ? { credentialProtection: info.credentialProtection } : {}),
   });
 }

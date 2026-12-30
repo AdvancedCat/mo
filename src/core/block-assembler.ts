@@ -21,6 +21,11 @@ export class BlockAssembler {
   private done: ContentBlock[] = [];
   private _stopReason: StopReason = "end_turn";
   private _usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+  private readonly redactText: ((text: string) => string) | undefined;
+
+  constructor(redactText?: (text: string) => string) {
+    this.redactText = redactText;
+  }
 
   push(chunk: StreamChunk): void {
     switch (chunk.type) {
@@ -90,15 +95,18 @@ export class BlockAssembler {
         input: {},
       };
       if (block.inputJson.length > 0) {
+        // ADR-0010：在 200 字符截断前先脱敏坏参数，避免切点残留半截凭证
+        const safeSnippet = () =>
+          (this.redactText ? this.redactText(block.inputJson) : block.inputJson).slice(0, 200);
         try {
           const parsed = JSON.parse(block.inputJson) as unknown;
           if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-            use.inputError = `arguments must be a JSON object, got: ${block.inputJson.slice(0, 200)}`;
+            use.inputError = `arguments must be a JSON object, got: ${safeSnippet()}`;
           } else {
             use.input = parsed as Record<string, unknown>;
           }
         } catch (err) {
-          use.inputError = `arguments are not valid JSON (${String(err)}): ${block.inputJson.slice(0, 200)}`;
+          use.inputError = `arguments are not valid JSON (${String(err)}): ${safeSnippet()}`;
         }
       }
       return use;

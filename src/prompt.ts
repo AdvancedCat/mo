@@ -15,6 +15,7 @@
  */
 import { execSync } from "node:child_process";
 import os from "node:os";
+import { sanitizeChildEnv } from "./security/credentials.ts";
 
 export type PromptVariant = "v1" | "v2";
 
@@ -88,9 +89,10 @@ ${gitBlock}`;
 /** git 状态快照：仅仓库内时追加；显式标注「会话开始时的快照」语义 */
 function gitStatusSnapshot(cwd: string): string {
   try {
-    const inside = execSync("git rev-parse --is-inside-work-tree", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const env = sanitizeChildEnv(process.env);
+    const inside = execSync("git rev-parse --is-inside-work-tree", { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     if (inside !== "true") return "";
-    const status = execSync("git status --short --branch", { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const status = execSync("git status --short --branch", { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     return `\ngitStatus (snapshot at conversation start, will not update during the session):\n\`\`\`\n${status}\n\`\`\`\n`;
   } catch {
     return ""; // 不是 git 仓库或 git 不可用

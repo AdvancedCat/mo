@@ -17,12 +17,21 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { readEventFileTolerant, type EventLog } from "./event-log.ts";
 import type { AssistantMessageData, EventEnvelope, SessionStartData } from "./types.ts";
+import type { CredentialRedactor } from "../security/credentials.ts";
 
-/** 未知结果的回喂文案：教模型验证副作用，而不是盲目重试 */
-const unknownResultText = (toolName: string, input: Record<string, unknown>): string =>
-  `Tool "${toolName}" was started, but the session was interrupted before its result was recorded — the side effect MAY OR MAY NOT have happened. ` +
-  `Verify the outcome yourself (re-view the file, re-run an idempotent check like ls/cat/git status/diff) instead of blindly re-running it. ` +
-  `Original input: ${JSON.stringify(input).slice(0, 400)}`;
+/** 未知结果的回喂文案：教模型验证副作用，而不是盲目重试（ADR-0010：400 字符截断前先脱敏） */
+const unknownResultText = (
+  toolName: string,
+  input: Record<string, unknown>,
+  redactor?: CredentialRedactor,
+): string => {
+  const safeInput = redactor ? redactor.redactValue(input) : input;
+  return (
+    `Tool "${toolName}" was started, but the session was interrupted before its result was recorded — the side effect MAY OR MAY NOT have happened. ` +
+    `Verify the outcome yourself (re-view the file, re-run an idempotent check like ls/cat/git status/diff) instead of blindly re-running it. ` +
+    `Original input: ${JSON.stringify(safeInput).slice(0, 400)}`
+  );
+};
 
 const notStartedResultText = (toolName: string): string =>
   `Tool "${toolName}" was not executed: the session was forked or interrupted before this call started. Re-issue it if still needed.`;
@@ -62,6 +71,8 @@ export interface ResumeOptions {
   reason: "resume" | "fork";
   /** fork 切点（session/fork 事件的 atSeq）；缺省 = 加载流的最后一个事件 seq */
   forkAtSeq?: number;
+  /** 可选已知凭证脱敏器（ADR-0010）：用于合成 unknownResultText 400 字符截断前脱敏 */
+  redactor?: CredentialRedactor;
 }
 
 /** 只读地取出 trace 的 session/start 数据（不加载 EventLog、不写任何事件）——
@@ -108,7 +119,7 @@ export function resumeSession(log: EventLog, options: ResumeOptions): ResumeOutc
   const startData = start.data as SessionStartData;
 
   // ① 尾部未配对 tool_use 对账（串行执行下单切点只可能造成尾部未配对，见 M1 derive 注释）
-  const { unknown, notStarted } = synthesizeTailResults(log, events);
+  const { unknown, notStarted } = synthesizeTailResults(log, events, options.redactor);
 
   // ② 工具内部状态重置如实记录（新进程天然重置，事件只是把这件事写进事实）
   log.append("state/reset", { scope: "bash-shell", reason: options.reason });
@@ -147,6 +158,7 @@ export function resumeSession(log: EventLog, options: ResumeOptions): ResumeOutc
 function synthesizeTailResults(
   log: EventLog,
   events: readonly EventEnvelope[],
+  redactor?: CredentialRedactor,
 ): { unknown: string[]; notStarted: string[] } {
   const lastAssistant = [...events].reverse().find((e) => e.type === "assistant/message");
   if (!lastAssistant) return { unknown: [], notStarted: [] };
@@ -175,7 +187,7 @@ function synthesizeTailResults(
       log.append("tool/result", {
         callId: use.id,
         toolName: use.name,
-        content: unknownResultText(use.name, input),
+        content: unknownResultText(use.name, input, redactor),
         isError: true,
         durationMs: 0,
         origin: "unknown",

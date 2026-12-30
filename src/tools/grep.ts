@@ -11,6 +11,7 @@ import { globToRegExp } from "./glob.ts";
 import { displayToolPath, resolveToolPath } from "./path.ts";
 import { truncateMiddle } from "./truncate.ts";
 import { walkFiles } from "./walk.ts";
+import type { CredentialRedactor } from "../security/credentials.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
 
 /** 默认输出匹配行数上限（对齐 Claude Code Grep 的 head_limit 默认值） */
@@ -21,11 +22,13 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export interface GrepToolOptions {
   /** 工作目录（相对 path 参数的解析基准） */
   cwd: string;
+  /** 已知凭证脱敏器（ADR-0010）：16k 截断前先脱敏，避免切点残留半截凭证 */
+  redactor?: CredentialRedactor;
 }
 
 export class GrepTool implements Tool {
   readonly name = "grep";
-  readonly description = `Search file contents with a regular expression, returning matching lines as \`path:lineNumber:line\`. Matched paths are relative to the working directory (absolute for files outside it), so you can pass them straight to str_replace_editor view. Read-only; node_modules, .git and traces are always skipped.
+  readonly description = `Search file contents with a regular expression, returning matching lines as \`path:lineNumber:line\`. Matched paths are relative to the working directory (absolute for files outside it), so you can pass them straight to str_replace_editor view. Read-only; node_modules, .git, traces and protected credential files (.env, private keys) are skipped during directory traversal.
 
 Usage notes:
 - \`pattern\` is a JavaScript regular expression; invalid syntax is reported so you can fix it.
@@ -62,9 +65,11 @@ Usage notes:
   } as const;
 
   private readonly cwd: string;
+  private readonly redactor: CredentialRedactor | undefined;
 
   constructor(options: GrepToolOptions) {
     this.cwd = options.cwd;
+    this.redactor = options.redactor;
   }
 
   async invoke(input: Record<string, unknown>, _ctx?: ToolInvokeContext): Promise<ToolOutput> {
@@ -149,6 +154,8 @@ Usage notes:
     const tail = hitCap
       ? `\n…[output capped at ${lines.length} matching line(s) — narrow with a more specific pattern, a glob filter, a path, or a lower head_limit]`
       : "";
-    return { content: truncateMiddle(lines.join("\n") + tail, 16_000, "result", "Narrow the search (pattern / glob / path / head_limit).") };
+    const rawOutput = lines.join("\n") + tail;
+    const safeOutput = this.redactor ? this.redactor.redactText(rawOutput) : rawOutput;
+    return { content: truncateMiddle(safeOutput, 16_000, "result", "Narrow the search (pattern / glob / path / head_limit).") };
   }
 }

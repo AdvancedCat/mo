@@ -31,6 +31,8 @@ export interface TuiFrontendOptions {
   /** 仅做 TTY 防线；ProcessTerminal 仍拥有真实 stdin/stdout */
   stdin?: { isTTY?: boolean };
   stdout?: { isTTY?: boolean };
+  /** 可选脱敏函数（ADR-0010）：用户输入存入 Editor 历史前脱敏 */
+  redactText?: (text: string) => string;
 }
 
 const plainEditorTheme: EditorTheme = {
@@ -131,7 +133,7 @@ export class TuiFrontend implements Frontend<TuiStartupView> {
         const text = rawText.trim();
         if (text === "/exit") return 0;
         if (text.length === 0) continue;
-        this.editor.addToHistory(text);
+        this.editor.addToHistory(this.options.redactText ? this.options.redactText(text) : text);
         await this.invokeTurn(text);
       }
     } finally {

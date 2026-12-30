@@ -14,6 +14,7 @@ import type { ModelProvider } from "../provider/types.ts";
 import type { PermissionGate } from "../permissions/gate.ts";
 import type { SandboxWrapper } from "../permissions/seatbelt.ts";
 import type { PromptVariant } from "../prompt.ts";
+import type { CredentialRedactor } from "../security/credentials.ts";
 
 /**
  * 装配期依赖快照：工具工厂需要的全部运行时对象，由 cli 装配层注入。
@@ -36,6 +37,8 @@ export interface ToolContext {
   /** 本形态的 loop 策略（评审轮补：agent 工厂将其 maxIterations 传导给子 agent 回合——
    *  与压缩参数同边界；maxTokens 子回合仍用默认，传导需动 agent.ts，留待真实痛点） */
   loop: LoopPolicy;
+  /** 可选已知凭证脱敏器（ADR-0010）：主/子工具集与子 Agent 共享同一策略 */
+  redactor?: CredentialRedactor;
 }
 
 export type ToolFactory = (ctx: ToolContext) => Tool;

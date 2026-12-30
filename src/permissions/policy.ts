@@ -25,6 +25,7 @@ import {
 } from "./rules.ts";
 import { parseCommand, type ShellRedirect, type SimpleCommand, type ShellWord } from "./shell-parser.ts";
 import { resolveToolPath } from "../tools/path.ts";
+import { isProtectedProjectFile } from "../security/credentials.ts";
 
 export type Verdict =
   | { kind: "allow"; ruleId: string }
@@ -62,12 +63,16 @@ export function evaluateCall(toolName: string, input: unknown, ctx: PolicyContex
       const rawPath = (input as { path?: unknown } | null)?.path;
       if (typeof rawPath === "string" && rawPath.trim().length > 0) {
         const abs = resolveToolPath(ctx.cwd, rawPath);
+        const command = (input as { command?: unknown } | null)?.command;
         if (isSensitivePath(abs, ctx.cwd, ctx.home)) {
-          const command = (input as { command?: unknown } | null)?.command;
           if (command === "create" || command === "str_replace") {
             return deny("danger:write-sensitive-path", `写敏感路径不允许：${rawPath}（凭据/系统配置区），请在工作区内完成`);
           }
           return ask("ask:sensitive-read");
+        }
+        // ADR-0010：工作区内受保护凭证文件（如 .env）显式 view 降为 ask；写操作不借道硬 deny
+        if (command === "view" && isProtectedProjectFile(abs)) {
+          return ask("ask:protected-file-read");
         }
       }
       return allow("allowlist:editor-tool");
@@ -78,6 +83,9 @@ export function evaluateCall(toolName: string, input: unknown, ctx: PolicyContex
         const abs = resolveToolPath(ctx.cwd, rawPath);
         if (isSensitivePath(abs, ctx.cwd, ctx.home) || containsSensitivePath(abs, ctx.cwd, ctx.home)) {
           return ask("ask:sensitive-read");
+        }
+        if (isProtectedProjectFile(abs)) {
+          return ask("ask:protected-file-read");
         }
       }
       return allow("allowlist:readonly-tool");
@@ -161,6 +169,9 @@ export function evaluateCommand(cmd: SimpleCommand, ctx: PolicyContext): Verdict
       const abs = normalizePath(arg.text, ctx.cwd, ctx.home);
       if (isSensitivePath(abs, ctx.cwd, ctx.home) || (recursiveRead && containsSensitivePath(abs, ctx.cwd, ctx.home))) {
         return ask("ask:sensitive-read");
+      }
+      if (isProtectedProjectFile(abs)) {
+        return ask("ask:protected-file-read");
       }
     }
     return allow("allowlist:readonly");

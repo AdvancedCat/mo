@@ -26,13 +26,26 @@ export const BUILTIN_TOOL_NAMES = [
 
 export const BUILTIN_TOOLS: Record<string, ToolFactory> = {
   // sandbox（M5 --sandbox seatbelt）：包装长驻 bash 的 spawn，命令级网络/越界写由 macOS 拒绝
-  bash: (ctx: ToolContext) => new PersistentBashTool({ cwd: ctx.cwd, ...(ctx.sandbox !== undefined ? { sandbox: ctx.sandbox } : {}) }),
+  bash: (ctx: ToolContext) =>
+    new PersistentBashTool({
+      cwd: ctx.cwd,
+      ...(ctx.sandbox !== undefined ? { sandbox: ctx.sandbox } : {}),
+      ...(ctx.redactor !== undefined ? { redactor: ctx.redactor } : {}),
+    }),
   str_replace_editor: (ctx: ToolContext) => new StrReplaceEditorTool({ cwd: ctx.cwd }),
-  glob: (ctx: ToolContext) => new GlobTool({ cwd: ctx.cwd }),
-  grep: (ctx: ToolContext) => new GrepTool({ cwd: ctx.cwd }),
+  glob: (ctx: ToolContext) =>
+    new GlobTool({
+      cwd: ctx.cwd,
+      ...(ctx.redactor !== undefined ? { redactor: ctx.redactor } : {}),
+    }),
+  grep: (ctx: ToolContext) =>
+    new GrepTool({
+      cwd: ctx.cwd,
+      ...(ctx.redactor !== undefined ? { redactor: ctx.redactor } : {}),
+    }),
   todo_write: () => new TodoWriteTool(),
   // 子 agent 的会话绑定环境全部来自 ToolContext（与主会话同 provider/gate，
-  // 压缩参数与 loop.maxIterations 同源传导——评审轮补齐后者，与压缩参数同边界）；
+  // 压缩参数、loop.maxIterations 与凭证脱敏策略同源传导）；
   // 子工具集在装配顺序上先于主集实例化（见 assemble.ts）
   agent: (ctx: ToolContext) =>
     new SubagentTool({
@@ -45,5 +58,6 @@ export const BUILTIN_TOOLS: Record<string, ToolFactory> = {
       compactAtTokens: ctx.compactAtTokens,
       keepChars: ctx.keepChars,
       maxIterations: ctx.loop.maxIterations,
+      ...(ctx.redactor !== undefined ? { redactor: ctx.redactor } : {}),
     }),
 };

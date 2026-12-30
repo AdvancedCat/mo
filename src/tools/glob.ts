@@ -9,6 +9,7 @@ import { readdirSync } from "node:fs";
 import { displayToolPath, resolveToolPath } from "./path.ts";
 import { truncateMiddle } from "./truncate.ts";
 import { walkFiles } from "./walk.ts";
+import type { CredentialRedactor } from "../security/credentials.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
 
 /** 结果条数上限：到达即停止收集并在尾部提示收窄（对齐 grep 的同款防线） */
@@ -48,6 +49,8 @@ export function globToRegExp(pattern: string): RegExp {
 export interface GlobToolOptions {
   /** 工作目录（相对 path 参数的解析基准） */
   cwd: string;
+  /** 已知凭证脱敏器（ADR-0010）：16k 截断前先脱敏 */
+  redactor?: CredentialRedactor;
 }
 
 export class GlobTool implements Tool {
@@ -77,9 +80,11 @@ Usage notes:
   } as const;
 
   private readonly cwd: string;
+  private readonly redactor: CredentialRedactor | undefined;
 
   constructor(options: GlobToolOptions) {
     this.cwd = options.cwd;
+    this.redactor = options.redactor;
   }
 
   async invoke(input: Record<string, unknown>, _ctx?: ToolInvokeContext): Promise<ToolOutput> {
@@ -117,6 +122,8 @@ Usage notes:
     const tail = capped
       ? `\n…[result list capped at ${MAX_RESULTS} — use a more specific pattern: extension, directory prefix, or deeper path]`
       : "";
-    return { content: truncateMiddle(results.join("\n") + tail, 16_000, "result", "Use a more specific glob pattern.") };
+    const rawOutput = results.join("\n") + tail;
+    const safeOutput = this.redactor ? this.redactor.redactText(rawOutput) : rawOutput;
+    return { content: truncateMiddle(safeOutput, 16_000, "result", "Use a more specific glob pattern.") };
   }
 }

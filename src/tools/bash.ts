@@ -13,6 +13,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { truncateMiddle } from "./truncate.ts";
 import type { SandboxWrapper } from "../permissions/seatbelt.ts";
+import { sanitizeChildEnv, type CredentialRedactor } from "../security/credentials.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
 
 /** 交互式命令拦截：无 PTY 下这些命令只会挂死到超时，提前拒绝并给替代方案 */
@@ -35,6 +36,8 @@ export interface BashToolOptions {
   /** 系统级沙箱（M5 --sandbox seatbelt）：包装长驻 shell 的 spawn；
    *  会话内所有命令（含子进程）自动受限，越界失败信息照常走 marker 协议回喂模型 */
   sandbox?: SandboxWrapper;
+  /** 已知凭证脱敏与环境净化策略（ADR-0010）：首次 16k 截断前脱敏，子进程环境剔除凭证变量 */
+  redactor?: CredentialRedactor;
 }
 
 export class PersistentBashTool implements Tool {
@@ -66,11 +69,13 @@ Usage notes:
   private readonly timeoutMs: number;
   private readonly cwd: string;
   private readonly sandbox: SandboxWrapper | undefined;
+  private readonly redactor: CredentialRedactor | undefined;
 
   constructor(options: BashToolOptions) {
     this.cwd = options.cwd;
     this.timeoutMs = options.timeoutMs ?? 120_000;
     this.sandbox = options.sandbox;
+    this.redactor = options.redactor;
   }
 
   async invoke(input: Record<string, unknown>, ctx?: ToolInvokeContext): Promise<ToolOutput> {
@@ -224,8 +229,10 @@ Usage notes:
   }
 
   private truncate(text: string): string {
+    // ADR-0010：先脱敏再截断，避免跨 8k 切点残留半截凭证
+    const safe = this.redactor ? this.redactor.redactText(text) : text;
     return truncateMiddle(
-      text,
+      safe,
       MAX_OUTPUT_CHARS,
       "output",
       "Narrow it down — grep for what you need, or use head/tail/sed -n 'N,Mp' to view a specific range.",
@@ -242,7 +249,7 @@ Usage notes:
     const argv = this.sandbox ? this.sandbox.wrap(["bash", "--noprofile", "--norc"]) : ["bash", "--noprofile", "--norc"];
     this.proc = spawn(argv[0]!, argv.slice(1), {
       cwd: this.cwd,
-      env: { ...process.env, TERM: "dumb" },
+      env: { ...sanitizeChildEnv(process.env, this.redactor), TERM: "dumb" },
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.proc.stdout.setEncoding("utf8");
