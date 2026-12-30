@@ -31,6 +31,7 @@ import { loadDotEnv } from "./env.ts";
 import {
   CREDENTIAL_PROTECTION_VERSION,
   NOOP_REDACTOR,
+  REDACTED_PLACEHOLDER,
   createCredentialRedactor,
   formatTraceCredentialSummary,
   inspectTraceForCredentials,
@@ -104,6 +105,44 @@ export async function preflightTraceCredentials(opts: TracePreflightOptions): Pr
     );
   }
   return { allowed: true, inspection };
+}
+
+/**
+ * 恢复/分叉的端点解析与重绑定校验（ADR-0010）：
+ * - 原会话 baseUrl 不含脱敏占位符：沿用既有策略（显式传入不同值拒绝，否则沿用原值）。
+ * - 原会话 baseUrl 含 [REDACTED]（例如内嵌认证密码或与已知凭证重合被脱敏）：
+ *   绝不把占位符当真实连接地址；仅当候选真实端点脱敏后与原记录精确匹配时允许重绑定，否则显式拒绝。
+ */
+export function resolveResumedBaseUrl(
+  startBaseUrl: string | undefined,
+  argBaseUrl: string | undefined,
+  currentBaseUrl: string,
+  redactor: CredentialRedactor,
+): { ok: true; baseUrl: string } | { ok: false; message: string } {
+  if (startBaseUrl === undefined) {
+    return { ok: true, baseUrl: currentBaseUrl };
+  }
+  if (startBaseUrl.includes(REDACTED_PLACEHOLDER)) {
+    const candidate = argBaseUrl ?? currentBaseUrl;
+    if (!candidate.includes(REDACTED_PLACEHOLDER) && redactor.redactText(candidate) === startBaseUrl) {
+      return { ok: true, baseUrl: candidate };
+    }
+    return {
+      ok: false,
+      message:
+        `恢复/分叉无法直接沿用已脱敏的端点：${startBaseUrl}。\n` +
+        `（禁止将占位符作为真实连接地址；请传入与原会话匹配的 --base-url / MO_BASE_URL，或新开会话）`,
+    };
+  }
+  if (argBaseUrl !== undefined && argBaseUrl !== startBaseUrl) {
+    const safeOrig = redactor.redactText(startBaseUrl);
+    const safeArg = redactor.redactText(argBaseUrl);
+    return {
+      ok: false,
+      message: `恢复/分叉不支持切换端点：原会话是 ${safeOrig}，传入 --base-url ${safeArg}。\n（日志=事实；确需换端点请开新会话）`,
+    };
+  }
+  return { ok: true, baseUrl: argBaseUrl === undefined ? startBaseUrl : currentBaseUrl };
 }
 
 /** 交互 TTY 下的一次性确认提问（默认拒绝，仅 y/yes 放行） */
@@ -217,6 +256,15 @@ async function main(): Promise<void> {
   /** 生效的内置 preset 名（--preset 显式传入；resume/fork 未显式时沿用原会话——见 applySessionPreset） */
   let presetName = args.presetName;
   let baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
+  // 尽早构建会话级已知凭证脱敏器（早于数值 env 校验，防止误填密钥到 MO_COMPACT_AT 时回显原值）
+  let redactor = createCredentialRedactor({
+    explicitValues: [args.apiKey, apiKey],
+    env: process.env,
+    dirs: [cwd, installRoot],
+    urls: [baseUrl],
+  });
+  activeRedactor = redactor;
+
   // 数值配置尽早校验（第六轮评审 F1）：非法值在这里退出，而不是等到压缩静默失效时才发现
   let compactAtTokens: number;
   let compactKeepChars: number;
@@ -225,7 +273,7 @@ async function main(): Promise<void> {
     compactKeepChars = envPositiveInt("MO_COMPACT_KEEP_CHARS", DEFAULT_KEEP_CHARS);
   } catch (err) {
     if (err instanceof InvalidEnvValueError) {
-      process.stderr.write(`${err.message}\n`);
+      process.stderr.write(`${redactor.redactText(err.message)}\n`);
       process.exit(2);
     }
     throw err;
@@ -234,15 +282,6 @@ async function main(): Promise<void> {
   // 环境变量或默认值变化会造成静默模型漂移，systemPrompt 声明旧模型而实际用新模型，
   // 事件流也无法解释；显式 --model 与原模型不同则明确拒绝
   let model = args.model ?? process.env.MO_MODEL ?? DEFAULT_MODEL;
-
-  // 构建会话级已知凭证脱敏器（ADR-0010）；resume/fork 确定原会话目录与端点后同步补充覆盖
-  let redactor = createCredentialRedactor({
-    explicitValues: [args.apiKey, apiKey],
-    env: process.env,
-    dirs: [cwd, installRoot],
-    urls: [baseUrl],
-  });
-  activeRedactor = redactor;
 
   const sessionId = `${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
 
@@ -275,13 +314,12 @@ async function main(): Promise<void> {
    *  会让后续调用打到另一个服务而无审计痕迹；未显式传入时沿用原端点（防 env 漂移）。
    *  旧流无此字段 = 未记录，不拒绝也不沿用 */
   const applySessionBaseUrl = (start: { baseUrl?: string }): void => {
-    if (args.baseUrl !== undefined && start.baseUrl !== undefined && args.baseUrl !== start.baseUrl) {
-      const safeOrig = redactor.redactText(start.baseUrl);
-      const safeArg = redactor.redactText(args.baseUrl);
-      process.stderr.write(`恢复/分叉不支持切换端点：原会话是 ${safeOrig}，传入 --base-url ${safeArg}。\n（日志=事实；确需换端点请开新会话）\n`);
+    const resolvedUrl = resolveResumedBaseUrl(start.baseUrl, args.baseUrl, baseUrl, redactor);
+    if (!resolvedUrl.ok) {
+      process.stderr.write(`${resolvedUrl.message}\n`);
       process.exit(2);
     }
-    if (args.baseUrl === undefined && start.baseUrl !== undefined) baseUrl = start.baseUrl;
+    baseUrl = resolvedUrl.baseUrl;
   };
 
   /** 恢复/分叉的 preset 沿用策略（M4，与 model/baseUrl 同模式）：未显式传入时
@@ -417,7 +455,7 @@ async function main(): Promise<void> {
   // 不可用即明确报错退出，不静默降级（沙箱是安全边界，静默降级 = 假装安全）。
   let sandbox: SandboxWrapper | undefined;
   if (args.sandbox === "seatbelt") {
-    checkSeatbeltAvailable();
+    checkSeatbeltAvailable(redactor);
     sandbox = new SeatbeltSandbox({ cwd, home: homedir() });
   }
 
@@ -438,7 +476,7 @@ async function main(): Promise<void> {
   }
   // 新会话的系统提示词按 preset 变体生成（v1=minimal / v2=standard），并在入流与首次请求前统一脱敏；
   // resume/fork 沿用流中 session/start 落盘的原文（日志=事实）
-  if (systemPrompt === undefined) systemPrompt = redactor.redactText(buildSystemPrompt(cwd, model, resolved.config.prompt));
+  if (systemPrompt === undefined) systemPrompt = redactor.redactText(buildSystemPrompt(cwd, model, resolved.config.prompt, redactor));
   // 工具集全权由 preset 决定（catalog + 插件 → 工厂实例化；子集先于主集，
   // agent 工厂经 ctx.subagentTools 消费——见 preset/assemble.ts）
   const { tools } = assembleTools(resolved, {

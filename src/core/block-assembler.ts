@@ -105,8 +105,9 @@ export class BlockAssembler {
           } else {
             use.input = parsed as Record<string, unknown>;
           }
-        } catch (err) {
-          use.inputError = `arguments are not valid JSON (${String(err)}): ${safeSnippet()}`;
+        } catch {
+          // ADR-0010：不拼接 V8 原始 JSON.parse 异常文案（其可能截取未脱敏输入前缀），只附已脱敏切片
+          use.inputError = `arguments are not valid JSON: ${safeSnippet()}`;
         }
       }
       return use;

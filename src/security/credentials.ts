@@ -3,7 +3,11 @@
  *
  * 职责收敛为四块：
  * 1. 受保护项目文件判定（isProtectedProjectFile）：供 walk 隐式跳过与 policy 显式读降 ask 共用；
- * 2. 已知凭证登记表与字面量脱敏（CredentialRedactor）：副本深拷贝脱敏 + 流式尾部缓冲脱敏；
+ * 2. 已知凭证登记表与脱敏（CredentialRedactor）：
+ *    - 事件协议感知脱敏（redactEventData / eventDataContainsKnownCredential），保护固定 schema 键与枚举不被误改；
+ *    - 动态载荷深拷贝脱敏（含字符串、动态键与数值标量凭证），绝不修改调用方原对象引用；
+ *    - 多行凭证保留行号脱敏（redactMultilinePreservingLines），供 grep/view 拆行前使用；
+ *    - 流式最长匹配 + UTF-16 代理对安全尾部缓冲脱敏器（createStreamRedactor）；
  * 3. 子进程环境净化（sanitizeChildEnv）：按凭据名黑名单 + 按已登记值精准剔除，保住工具链；
  * 4. 旧日志只读预检（inspectTraceForCredentials）：复用容错读取，在任何写盘/恢复前拦截含凭证日志。
  *
@@ -64,9 +68,16 @@ const PROTECTED_EXTENSIONS = [".pem", ".key", ".p12", ".pfx"] as const;
 const NON_SECRET_ENV_NAME_RE =
   /(?:^|_)(?:PUBLIC_?KEY|TOKEN_?(?:LIMIT|COUNT|BUDGET|SIZE|MAX)|MAX_?TOKENS?|COMPACT_?AT_?TOKENS?|KEEP_?CHARS?)(?:$|_)/i;
 
-/** 命中凭据语义的环境变量名模式 */
+/**
+ * 命中凭据语义的环境变量名模式：
+ * 覆盖带下划线（MY_API_KEY）、无下划线拼接（PGPASSWORD / DBPASSWORD）及驼峰（GitHubToken / MyApiKey）形态。
+ */
 const CREDENTIAL_ENV_NAME_RE =
-  /(?:^|_)(?:API_?KEY|APIKEY|AUTH_?TOKEN|ACCESS_?TOKEN|REFRESH_?TOKEN|SECRET_?KEY|PRIVATE_?KEY|CLIENT_?SECRET|ACCESS_?KEY_?ID|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS)(?:$|_)/i;
+  /(?:API_?KEY|AUTH_?TOKEN|ACCESS_?TOKEN|REFRESH_?TOKEN|SECRET_?KEY|PRIVATE_?KEY|CLIENT_?SECRET|ACCESS_?KEY_?ID|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS)(?:$|_|\d)/i;
+
+/** 命令行参数中形如 `--api-key=xxx` 的敏感赋值模式 */
+const SENSITIVE_ARG_ASSIGNMENT_RE =
+  /(--?[a-z0-9_-]*(?:key|token|secret|password|passwd|credential|auth)[a-z0-9_-]*)=([^\s）)]+)/gi;
 
 /** 提取路径最后一段并按 Unicode 简单大小写折叠归一（与 permissions/rules.ts 同口径） */
 function normalizedBaseName(filePathOrName: string): string {
@@ -105,12 +116,17 @@ export function isCredentialEnvName(name: string): boolean {
   return CREDENTIAL_ENV_NAME_RE.test(name);
 }
 
-/** 命令行参数报错脱敏：在凭证登记表建立前就防住 `--api-key=secret` 类未知参数回显 */
+/** 单个命令行参数报错脱敏：防 `--api-key=secret` 形态回显 */
 export function redactArgToken(arg: string): string {
   return arg.replace(
     /^(--?[a-z0-9_-]*(?:key|token|secret|password|passwd|credential|auth)[a-z0-9_-]*)=.+$/i,
     `$1=${REDACTED_PLACEHOLDER}`,
   );
+}
+
+/** 整段参数诊断文案脱敏：兜底 `needValue` 等把敏感参数嵌入中文错误消息的场景 */
+export function redactEmbeddedArgTokens(text: string): string {
+  return text.replace(SENSITIVE_ARG_ASSIGNMENT_RE, `$1=${REDACTED_PLACEHOLDER}`);
 }
 
 /** 提取 URL 中内嵌认证的密码段（含原文与 percent-decoded 形态） */
@@ -173,6 +189,20 @@ function collectDotEnvCredentials(dirs: readonly string[]): string[] {
   return values;
 }
 
+/** 将多行凭证替换为保留原换行数的占位文本，确保 grep / editor view 行号不漂移 */
+function multilinePlaceholderFor(secret: string): string {
+  if (!secret.includes("\n") && !secret.includes("\r")) return REDACTED_PLACEHOLDER;
+  return secret
+    .split(/\r\n|\n|\r/)
+    .map(() => REDACTED_PLACEHOLDER)
+    .join("\n");
+}
+
+/** 判断 UTF-16 code unit 是否为高代理项（避免在代理对中间切分导致 emoji 乱码） */
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
 /** 流式文本滑动尾部缓冲脱敏器：防跨 chunk 凭证泄露到实时终端 */
 export interface StreamTextRedactor {
   push(delta: string): string;
@@ -207,7 +237,7 @@ export class CredentialRedactor {
     return this.secrets.length > 0;
   }
 
-  /** 对单个字符串做字面量脱敏 */
+  /** 对单个字符串做字面量脱敏（最长匹配优先） */
   redactText(text: string): string {
     if (this.secrets.length === 0 || text.length === 0) return text;
     let out = text;
@@ -219,18 +249,34 @@ export class CredentialRedactor {
     return out;
   }
 
+  /**
+   * 对原始文件内容做脱敏并保留多行凭证的行数（供 grep / editor view 在拆行与插行号前调用），
+   * 避免多行私钥/PEM 被拆行后失去匹配，同时保证普通源码的行号不偏移。
+   */
+  redactMultilinePreservingLines(text: string): string {
+    if (this.secrets.length === 0 || text.length === 0) return text;
+    let out = text;
+    for (const secret of this.secrets) {
+      if (out.includes(secret)) {
+        out = out.split(secret).join(multilinePlaceholderFor(secret));
+      }
+    }
+    return out;
+  }
+
   /** 检查单个字符串是否包含任一已知凭证（只返回布尔，不暴露原值） */
   containsKnownCredential(text: string): boolean {
     if (this.secrets.length === 0 || text.length === 0) return false;
     return this.secrets.some((secret) => text.includes(secret));
   }
 
-  /** 递归检查任意结构化值（解析后的字符串层面，不受 JSON 转义影响）是否含已知凭证 */
-  containsKnownCredentialInValue(value: unknown): boolean {
+  /** 检查动态载荷（如 tool_use.input / tool/started.input）中是否含已知凭证（含字符串、动态键与数值标量） */
+  containsKnownCredentialInDynamicPayload(value: unknown): boolean {
     if (this.secrets.length === 0) return false;
     const visited = new Set<object>();
     const walk = (node: unknown): boolean => {
       if (typeof node === "string") return this.containsKnownCredential(node);
+      if (typeof node === "number") return this.containsKnownCredential(String(node));
       if (node === null || typeof node !== "object") return false;
       if (visited.has(node)) return false;
       visited.add(node);
@@ -244,14 +290,17 @@ export class CredentialRedactor {
   }
 
   /**
-   * 深度克隆并脱敏任意结构化事件数据（绝不原地修改入参引用，
-   * 保证 loop 里的规则引擎与工具执行始终拿到原始 input）。
+   * 深度克隆并脱敏动态参数载荷（tool_use.input / tool/started.input 等自由对象）：
+   * 脱敏字符串、动态对象键以及序列化后命中已知凭证的数值标量；绝不原地修改入参引用。
    */
   redactValue<T>(value: T): T {
     if (this.secrets.length === 0) return value;
     const seen = new WeakMap<object, unknown>();
     const walk = (node: unknown): unknown => {
       if (typeof node === "string") return this.redactText(node);
+      if (typeof node === "number") {
+        return this.containsKnownCredential(String(node)) ? REDACTED_PLACEHOLDER : node;
+      }
       if (node === null || typeof node !== "object") return node;
       if (seen.has(node)) return seen.get(node);
       if (node instanceof Error) {
@@ -274,8 +323,207 @@ export class CredentialRedactor {
   }
 
   /**
+   * 事件协议感知脱敏（ADR-0010）：
+   * 严格保留所有固定 schema 键、消息角色（user/assistant）、内容块类型（text/tool_use/tool_result）、
+   * 结束原因枚举、调用 ID 与统计字段，仅对自由文本与动态工具参数载荷做脱敏，防止短凭证破坏事件结构。
+   */
+  redactEventData(type: string, data: unknown): unknown {
+    if (this.secrets.length === 0 || data === null || typeof data !== "object") {
+      return typeof data === "string" ? this.redactText(data) : data;
+    }
+    const d = data as Record<string, unknown>;
+    switch (type) {
+      case "session/start":
+        return {
+          ...d,
+          ...(typeof d.systemPrompt === "string" ? { systemPrompt: this.redactText(d.systemPrompt) } : {}),
+          ...(typeof d.baseUrl === "string" ? { baseUrl: this.redactText(d.baseUrl) } : {}),
+        };
+      case "user/message":
+      case "assistant/message":
+        return {
+          ...d,
+          ...(d.message !== null && typeof d.message === "object"
+            ? { message: this.redactMessage(d.message as Record<string, unknown>) }
+            : {}),
+        };
+      case "assistant/chunk":
+        if (d.type === "text-delta" && typeof d.text === "string") {
+          return { ...d, text: this.redactText(d.text) };
+        }
+        if (d.type === "tool-call-delta" && typeof d.argumentsDelta === "string") {
+          return { ...d, argumentsDelta: this.redactText(d.argumentsDelta) };
+        }
+        return { ...d };
+      case "context/inject":
+        return { ...d, ...(typeof d.text === "string" ? { text: this.redactText(d.text) } : {}) };
+      case "tool/started":
+        return { ...d, ...(d.input !== undefined ? { input: this.redactValue(d.input) } : {}) };
+      case "tool/result":
+        return { ...d, ...(typeof d.content === "string" ? { content: this.redactText(d.content) } : {}) };
+      case "permission/request":
+        return { ...d, ...(typeof d.inputPreview === "string" ? { inputPreview: this.redactText(d.inputPreview) } : {}) };
+      case "permission/decision":
+        return { ...d, ...(typeof d.reason === "string" ? { reason: this.redactText(d.reason) } : {}) };
+      case "compaction/end":
+        return { ...d, ...(typeof d.summary === "string" ? { summary: this.redactText(d.summary) } : {}) };
+      case "subagent/started":
+        return { ...d, ...(typeof d.prompt === "string" ? { prompt: this.redactText(d.prompt) } : {}) };
+      case "agent/error":
+        return { ...d, ...(typeof d.message === "string" ? { message: this.redactText(d.message) } : {}) };
+      case "turn/start":
+      case "turn/end":
+      case "session/resume":
+      case "session/fork":
+      case "state/reset":
+      case "compaction/start":
+      case "subagent/end":
+        return { ...d };
+      default:
+        // 未知扩展事件：仅脱敏字符串值与数值载荷，保留对象键不破坏未知 schema
+        return this.redactPreservingKeys(d);
+    }
+  }
+
+  /** 与 redactEventData 严格同口径的事件载荷凭证检测（供旧日志只读预检使用） */
+  containsKnownCredentialInEventData(type: string, data: unknown): boolean {
+    if (this.secrets.length === 0 || data === null || data === undefined) return false;
+    if (typeof data === "string") return this.containsKnownCredential(data);
+    if (typeof data !== "object") return false;
+    const d = data as Record<string, unknown>;
+    switch (type) {
+      case "session/start":
+        return (
+          (typeof d.systemPrompt === "string" && this.containsKnownCredential(d.systemPrompt)) ||
+          (typeof d.baseUrl === "string" && this.containsKnownCredential(d.baseUrl))
+        );
+      case "user/message":
+      case "assistant/message":
+        return d.message !== null && typeof d.message === "object"
+          ? this.messageContainsKnownCredential(d.message as Record<string, unknown>)
+          : false;
+      case "assistant/chunk":
+        return (
+          (d.type === "text-delta" && typeof d.text === "string" && this.containsKnownCredential(d.text)) ||
+          (d.type === "tool-call-delta" && typeof d.argumentsDelta === "string" && this.containsKnownCredential(d.argumentsDelta))
+        );
+      case "context/inject":
+        return typeof d.text === "string" && this.containsKnownCredential(d.text);
+      case "tool/started":
+        return this.containsKnownCredentialInDynamicPayload(d.input);
+      case "tool/result":
+        return typeof d.content === "string" && this.containsKnownCredential(d.content);
+      case "permission/request":
+        return typeof d.inputPreview === "string" && this.containsKnownCredential(d.inputPreview);
+      case "permission/decision":
+        return typeof d.reason === "string" && this.containsKnownCredential(d.reason);
+      case "compaction/end":
+        return typeof d.summary === "string" && this.containsKnownCredential(d.summary);
+      case "subagent/started":
+        return typeof d.prompt === "string" && this.containsKnownCredential(d.prompt);
+      case "agent/error":
+        return typeof d.message === "string" && this.containsKnownCredential(d.message);
+      case "turn/start":
+      case "turn/end":
+      case "session/resume":
+      case "session/fork":
+      case "state/reset":
+      case "compaction/start":
+      case "subagent/end":
+        return false;
+      default:
+        return this.preservingKeysContainsKnownCredential(d);
+    }
+  }
+
+  private redactMessage(msg: Record<string, unknown>): Record<string, unknown> {
+    const content = msg.content;
+    if (typeof content === "string") {
+      return { ...msg, content: this.redactText(content) };
+    }
+    if (!Array.isArray(content)) return { ...msg };
+    return {
+      ...msg,
+      content: content.map((block) => {
+        if (block === null || typeof block !== "object") return block;
+        const b = block as Record<string, unknown>;
+        if (b.type === "text" && typeof b.text === "string") {
+          return { ...b, text: this.redactText(b.text) };
+        }
+        if (b.type === "tool_use") {
+          return {
+            ...b,
+            ...(b.input !== undefined ? { input: this.redactValue(b.input) } : {}),
+            ...(typeof b.inputError === "string" ? { inputError: this.redactText(b.inputError) } : {}),
+          };
+        }
+        if (b.type === "tool_result" && typeof b.content === "string") {
+          return { ...b, content: this.redactText(b.content) };
+        }
+        return { ...b };
+      }),
+    };
+  }
+
+  private messageContainsKnownCredential(msg: Record<string, unknown>): boolean {
+    const content = msg.content;
+    if (typeof content === "string") return this.containsKnownCredential(content);
+    if (!Array.isArray(content)) return false;
+    return content.some((block) => {
+      if (block === null || typeof block !== "object") return false;
+      const b = block as Record<string, unknown>;
+      if (b.type === "text" && typeof b.text === "string") return this.containsKnownCredential(b.text);
+      if (b.type === "tool_use") {
+        return (
+          this.containsKnownCredentialInDynamicPayload(b.input) ||
+          (typeof b.inputError === "string" && this.containsKnownCredential(b.inputError))
+        );
+      }
+      if (b.type === "tool_result" && typeof b.content === "string") return this.containsKnownCredential(b.content);
+      return false;
+    });
+  }
+
+  private redactPreservingKeys(value: unknown): unknown {
+    const seen = new WeakMap<object, unknown>();
+    const walk = (node: unknown): unknown => {
+      if (typeof node === "string") return this.redactText(node);
+      if (typeof node === "number") return this.containsKnownCredential(String(node)) ? REDACTED_PLACEHOLDER : node;
+      if (node === null || typeof node !== "object") return node;
+      if (seen.has(node)) return seen.get(node);
+      if (Array.isArray(node)) {
+        const copy: unknown[] = [];
+        seen.set(node, copy);
+        for (const item of node) copy.push(walk(item));
+        return copy;
+      }
+      const copy: Record<string, unknown> = {};
+      seen.set(node, copy);
+      for (const [k, v] of Object.entries(node)) copy[k] = walk(v);
+      return copy;
+    };
+    return walk(value);
+  }
+
+  private preservingKeysContainsKnownCredential(value: unknown): boolean {
+    const visited = new Set<object>();
+    const walk = (node: unknown): boolean => {
+      if (typeof node === "string") return this.containsKnownCredential(node);
+      if (typeof node === "number") return this.containsKnownCredential(String(node));
+      if (node === null || typeof node !== "object") return false;
+      if (visited.has(node)) return false;
+      visited.add(node);
+      if (Array.isArray(node)) return node.some(walk);
+      return Object.values(node).some(walk);
+    };
+    return walk(value);
+  }
+
+  /**
    * 为流式 text-delta 创建滑动尾部缓冲器：
-   * 每次仅滞留最多 maxSecretLength - 1 个字符，块结束/流结束/异常时 flush() 刷出。
+   * 1. 不在未定尾部提前替换短凭证（解决共享前缀的长凭证被截断泄露尾巴）；
+   * 2. 仅在确认无更长凭证可能从当前位置继续匹配时，按最长匹配优先替换；
+   * 3. 切分安全前缀时避开 UTF-16 高低代理对，不破坏 emoji 等非 BMP 字符。
    */
   createStreamRedactor(): StreamTextRedactor {
     if (this.secrets.length === 0) {
@@ -285,23 +533,83 @@ export class CredentialRedactor {
       };
     }
     const holdBack = Math.max(0, this.maxSecretLength - 1);
+    const secrets = this.secrets;
     let pending = "";
+
+    /**
+     * 在当前 pending 中按「最早出现位置优先、同起点最长匹配优先」推进脱敏；
+     * final=false 时，若某起点仍可能是更长凭证的前缀则停止等待后续 chunk。
+     */
+    const drain = (final: boolean): string => {
+      let emitted = "";
+      for (;;) {
+        if (pending.length === 0) break;
+
+        // 找最早出现的完整匹配位置
+        let earliestIdx = -1;
+        let longestMatchLen = 0;
+        for (const secret of secrets) {
+          const idx = pending.indexOf(secret);
+          if (idx === -1) continue;
+          if (earliestIdx === -1 || idx < earliestIdx || (idx === earliestIdx && secret.length > longestMatchLen)) {
+            earliestIdx = idx;
+            longestMatchLen = secret.length;
+          }
+        }
+
+        if (earliestIdx !== -1) {
+          // 非 flush 阶段：若存在任何 pos <= earliestIdx 使 pending.slice(pos) 是某条已知凭证的严格前缀
+          // （覆盖共享前缀与短凭证嵌在长凭证中段的情况），则必须等待后续 chunk 确定最长匹配，不能提前替换
+          if (!final) {
+            let blockerPos = -1;
+            const scanStart = Math.max(0, pending.length - this.maxSecretLength + 1);
+            for (let pos = scanStart; pos <= earliestIdx; pos++) {
+              const tail = pending.slice(pos);
+              if (secrets.some((secret) => secret.length > tail.length && secret.startsWith(tail))) {
+                blockerPos = pos;
+                break;
+              }
+            }
+            if (blockerPos !== -1) {
+              let safeEnd = Math.min(blockerPos, Math.max(0, pending.length - holdBack));
+              if (safeEnd > 0 && isHighSurrogate(pending.charCodeAt(safeEnd - 1))) safeEnd -= 1;
+              if (safeEnd > 0) {
+                emitted += pending.slice(0, safeEnd);
+                pending = pending.slice(safeEnd);
+              }
+              break;
+            }
+          }
+          // 最长匹配已确定：输出匹配前安全前缀 + 占位符
+          emitted += pending.slice(0, earliestIdx) + REDACTED_PLACEHOLDER;
+          pending = pending.slice(earliestIdx + longestMatchLen);
+          continue;
+        }
+
+        // pending 中暂无任何完整匹配
+        if (final) {
+          emitted += pending;
+          pending = "";
+          break;
+        }
+        let safeEnd = pending.length - holdBack;
+        if (safeEnd > 0 && isHighSurrogate(pending.charCodeAt(safeEnd - 1))) safeEnd -= 1;
+        if (safeEnd > 0) {
+          emitted += pending.slice(0, safeEnd);
+          pending = pending.slice(safeEnd);
+        }
+        break;
+      }
+      return emitted;
+    };
+
     return {
       push: (delta: string): string => {
         if (delta.length === 0) return "";
-        pending = this.redactText(pending + delta);
-        if (pending.length <= holdBack) return "";
-        const cut = pending.length - holdBack;
-        const emit = pending.slice(0, cut);
-        pending = pending.slice(cut);
-        return emit;
+        pending += delta;
+        return drain(false);
       },
-      flush: (): string => {
-        if (pending.length === 0) return "";
-        const out = this.redactText(pending);
-        pending = "";
-        return out;
-      },
+      flush: (): string => drain(true),
     };
   }
 }
@@ -402,7 +710,7 @@ export function inspectTraceForCredentials(
   const hitsByType: Record<string, number> = {};
   let matchedEvents = 0;
   for (const event of scoped) {
-    if (redactor.containsKnownCredentialInValue(event.data)) {
+    if (redactor.containsKnownCredentialInEventData(event.type, event.data)) {
       matchedEvents += 1;
       hitsByType[event.type] = (hitsByType[event.type] ?? 0) + 1;
     }

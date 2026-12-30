@@ -7,6 +7,7 @@
  * 3. 覆盖正常、报错、长输出截断、跨 chunk 流式广播、压缩摘要、子 Agent 主/子 JSONL、
  *    行式/TUI 展示与旧日志只读预检（resume/fork/replay）。
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,9 +15,10 @@ import { PassThrough } from "node:stream";
 import readline from "node:readline/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseArgs, UnknownArgError } from "../src/args.ts";
-import { preflightTraceCredentials } from "../src/cli.ts";
+import { preflightTraceCredentials, resolveResumedBaseUrl } from "../src/cli.ts";
 import { BlockAssembler } from "../src/core/block-assembler.ts";
 import { ContextManager } from "../src/core/context-manager.ts";
+import { deriveMessages } from "../src/core/derive.ts";
 import { EventLog } from "../src/core/event-log.ts";
 import { runTurn, type LoopDeps } from "../src/core/loop.ts";
 import { replayTrace } from "../src/core/replay.ts";
@@ -35,6 +37,7 @@ import {
   CredentialRedactor,
   REDACTED_PLACEHOLDER,
   createCredentialRedactor,
+  isCredentialEnvName,
   isProtectedProjectFile,
   sanitizeChildEnv,
 } from "../src/security/credentials.ts";
@@ -42,6 +45,7 @@ import { SubagentTool } from "../src/tools/agent.ts";
 import { PersistentBashTool } from "../src/tools/bash.ts";
 import { GlobTool } from "../src/tools/glob.ts";
 import { GrepTool } from "../src/tools/grep.ts";
+import { StrReplaceEditorTool } from "../src/tools/str-replace-editor.ts";
 import type { Tool } from "../src/tools/types.ts";
 
 /** 动态拼装合成假凭证，避免对应真实提供商前缀触发静态密钥扫描误报 */
@@ -735,5 +739,316 @@ describe("Issue #5 / ADR-0010 旧日志只读预检、恢复与离线 replay", (
     // 离线 replay 不调模型、按原始流验证通过
     const report = replayTrace(forkTarget);
     expect(report.ok).toBe(true);
+  });
+
+  it("独立验证摘要序列化 300/400 字符切点脱敏（直接构造含原始凭证的历史日志）", async () => {
+    const redactor = new CredentialRedactor([FAKE_SECRET]);
+    // 故意用不带 redactor 的 EventLog 模拟含历史原文的旧流，独立验证 ContextManager 序列化防线
+    const log = new EventLog(null);
+    log.append("user/message", { message: { role: "user", content: "start" } });
+    const argPad = "k".repeat(280 - FAKE_HALF_A.length);
+    const resPad = "r".repeat(395 - FAKE_HALF_A.length);
+    log.append("assistant/message", {
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "t1", name: "bash", input: { cmd: `${argPad}${FAKE_SECRET}tail` } }],
+      },
+      usage: { inputTokens: 100, outputTokens: 10 },
+      stopReason: "tool_use",
+      sourceEventSeqs: [],
+    });
+    log.append("tool/result", {
+      callId: "t1",
+      toolName: "bash",
+      content: `${resPad}${FAKE_SECRET}${"x".repeat(3000)}`,
+      isError: false,
+      durationMs: 1,
+    });
+    log.append("assistant/message", {
+      message: { role: "assistant", content: [{ type: "text", text: "after" }] },
+      usage: { inputTokens: 100, outputTokens: 10 },
+      stopReason: "end_turn",
+      sourceEventSeqs: [],
+    });
+
+    let called = false;
+    let summaryInput = "";
+    const cm = new ContextManager(log, {
+      compactAtTokens: 10,
+      keepChars: 10,
+      minDroppedChars: 10,
+      redactor,
+      summarize: async (conv) => {
+        called = true;
+        summaryInput = conv;
+        return "compact ok";
+      },
+    });
+    await cm.messages();
+    expect(called).toBe(true);
+    assertNoSecretInText(summaryInput, FAKE_SECRET, "summary-cut-full");
+    assertNoSecretInText(summaryInput, FAKE_HALF_A, "summary-cut-half-a");
+    assertNoSecretInText(summaryInput, FAKE_HALF_B, "summary-cut-half-b");
+  });
+
+  it("CLI 端到端装配顺序：非交互 --fork 与 --resume 命中已知凭证旧日志直接退出码 2，不改源文件也不建目标文件", () => {
+    const cwd = makeTempProject();
+    const tracePath = writeLegacyLeakyTrace(cwd, true);
+    const beforeBytes = readFileSync(tracePath);
+    const targetFork = join(cwd, "traces", "cli-fork-target.jsonl");
+    const moBin = join(process.cwd(), "bin", "mo.js");
+
+    const runCli = (args: string[]) => {
+      try {
+        execFileSync(process.execPath, [moBin, ...args], {
+          cwd,
+          env: { ...process.env, MO_API_KEY: FAKE_SECRET },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        return { exitCode: 0, stderr: "" };
+      } catch (err) {
+        const e = err as { status?: number; stderr?: string };
+        return { exitCode: e.status ?? -1, stderr: e.stderr ?? "" };
+      }
+    };
+
+    const forkRes = runCli(["--fork", tracePath, "--trace", targetFork, "-p", "continue"]);
+    expect(forkRes.exitCode).toBe(2);
+    expect(forkRes.stderr).toContain("tool/result(1)");
+    assertNoSecretInText(forkRes.stderr, FAKE_SECRET, "cli-fork-stderr");
+    expect(readFileSync(tracePath).equals(beforeBytes)).toBe(true);
+    expect(existsSync(targetFork)).toBe(false);
+
+    const resumeRes = runCli(["--resume", tracePath, "-p", "continue"]);
+    expect(resumeRes.exitCode).toBe(2);
+    expect(resumeRes.stderr).toContain("tool/result(1)");
+    assertNoSecretInText(resumeRes.stderr, FAKE_SECRET, "cli-resume-stderr");
+    expect(readFileSync(tracePath).equals(beforeBytes)).toBe(true);
+  });
+});
+
+describe("GPT 评审阻断项回归测试（#1–#11）", () => {
+  it("#1 无下划线/驼峰凭据变量名（PGPASSWORD / DBPASSWORD / GitHubToken）均命中登记与环境净化", () => {
+    expect(isCredentialEnvName("PGPASSWORD")).toBe(true);
+    expect(isCredentialEnvName("DBPASSWORD")).toBe(true);
+    expect(isCredentialEnvName("GitHubToken")).toBe(true);
+    expect(isCredentialEnvName("PUBLIC_KEY")).toBe(false);
+    expect(isCredentialEnvName("MAX_TOKENS")).toBe(false);
+
+    const env: NodeJS.ProcessEnv = {
+      PATH: "/usr/bin",
+      PGPASSWORD: FAKE_SECRET,
+      DBPASSWORD: `${FAKE_SECRET}-db`,
+      GitHubToken: `${FAKE_SECRET}-gh`,
+    };
+    const redactor = createCredentialRedactor({ env });
+    expect(redactor.containsKnownCredential(FAKE_SECRET)).toBe(true);
+    expect(redactor.containsKnownCredential(`${FAKE_SECRET}-db`)).toBe(true);
+    expect(redactor.containsKnownCredential(`${FAKE_SECRET}-gh`)).toBe(true);
+
+    const clean = sanitizeChildEnv(env, redactor);
+    expect(clean.PGPASSWORD).toBeUndefined();
+    expect(clean.DBPASSWORD).toBeUndefined();
+    expect(clean.GitHubToken).toBeUndefined();
+    expect(clean.PATH).toBe("/usr/bin");
+  });
+
+  it("#2 Bash 输入重定向读取受保护文件（cat < .npmrc / head < .env / wc < server.key）降级 ask", () => {
+    const cwd = makeTempProject();
+    const ctx = { cwd, home: "/tmp/fake-home" };
+
+    expect(evaluateCall("bash", { command: "cat < .npmrc" }, ctx)).toEqual({
+      kind: "ask",
+      ruleId: "ask:protected-file-read",
+    });
+    expect(evaluateCall("bash", { command: "head < .env" }, ctx).kind).toBe("ask");
+    expect(evaluateCall("bash", { command: "wc < server.key" }, ctx).kind).toBe("ask");
+    expect(evaluateCall("bash", { command: "cat < ~/.ssh/id_rsa" }, ctx)).toEqual({
+      kind: "ask",
+      ruleId: "ask:sensitive-read",
+    });
+    expect(evaluateCall("bash", { command: "cat < src/config.ts" }, ctx).kind).toBe("allow");
+  });
+
+  it("#3 短凭证碰撞协议键/枚举（message / assistant / tool_use）不破坏事件结构与预检", async () => {
+    const redactor = new CredentialRedactor(["message", "assistant", "tool_use"]);
+    const log = new EventLog(null, { redactor });
+    log.append("user/message", { message: { role: "user", content: "say message now" } });
+    log.append("assistant/message", {
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "c1", name: "grep", input: { pattern: "tool_use" } }],
+      },
+      usage: { inputTokens: 10, outputTokens: 5 },
+      stopReason: "tool_use",
+      sourceEventSeqs: [],
+    });
+
+    // deriveMessages 必须正常解析，协议键与枚举未被改坏
+    const msgs = deriveMessages(log.persisted());
+    expect(msgs[0]).toEqual({ role: "user", content: `say ${REDACTED_PLACEHOLDER} now` });
+    expect(msgs[1]!.role).toBe("assistant");
+    const blocks = msgs[1]!.content as Array<{ type: string; input?: { pattern?: string } }>;
+    expect(blocks[0]!.type).toBe("tool_use");
+    expect(blocks[0]!.input!.pattern).toBe(REDACTED_PLACEHOLDER);
+
+    // 不含真实载荷命中的旧日志不会因为固定协议键名 "message" 被误报
+    const cwd = makeTempProject();
+    const cleanTrace = join(cwd, "traces", "clean.jsonl");
+    const cleanLog = new EventLog(cleanTrace);
+    startSession(cleanLog, {
+      sessionId: "s-clean",
+      providerName: "p",
+      model: "m",
+      cwd,
+      mode: "repl",
+      systemPrompt: "sys",
+      credentialProtection: { version: CREDENTIAL_PROTECTION_VERSION },
+    });
+    cleanLog.append("user/message", { message: { role: "user", content: "hello world" } });
+    const pre = await preflightTraceCredentials({
+      action: "resume",
+      filePath: cleanTrace,
+      redactor,
+      interactive: false,
+      stderr: { write: () => {} },
+    });
+    expect(pre.allowed).toBe(true);
+    expect(pre.inspection.matchedEvents).toBe(0);
+  });
+
+  it("#4 多行已知凭证在 grep 与 str_replace_editor view 拆行前脱敏并保持后续源码行号不变", async () => {
+    const cwd = makeTempProject();
+    const multilineSecret = ["BEGIN-SYNTH-BLOCK", "lineTwoSecret987654", "END-SYNTH-BLOCK"].join("\n");
+    writeFileSync(
+      join(cwd, "fixture.txt"),
+      `header\n${multilineSecret}\nafter-marker\n`,
+      "utf8",
+    );
+    const redactor = new CredentialRedactor([multilineSecret]);
+
+    const grepOut = await new GrepTool({ cwd, redactor }).invoke({ pattern: ".", path: "fixture.txt" });
+    assertNoSecretInText(grepOut.content, "BEGIN-SYNTH-BLOCK", "grep-multiline-1");
+    assertNoSecretInText(grepOut.content, "lineTwoSecret987654", "grep-multiline-2");
+    assertNoSecretInText(grepOut.content, "END-SYNTH-BLOCK", "grep-multiline-3");
+    // 原始第 5 行（after-marker）行号保持不变
+    expect(grepOut.content).toContain("fixture.txt:5:after-marker");
+
+    const editor = new StrReplaceEditorTool({ cwd, redactor });
+    const viewOut = await editor.invoke({ command: "view", path: "fixture.txt", offset: 2, limit: 4 });
+    assertNoSecretInText(viewOut.content, "lineTwoSecret987654", "view-multiline-2");
+    expect(viewOut.content).toContain("5\tafter-marker");
+  });
+
+  it("#5 & #11 流式脱敏：共享前缀/中缀长短凭证不泄露长凭证尾巴，且不拆开 UTF-16 emoji 代理对", () => {
+    // 共享前缀：短凭证 demo1234 + 长凭证 demo1234-abcdef987654
+    const rPrefix = new CredentialRedactor(["demo1234", "demo1234-abcdef987654"]);
+    const s1 = rPrefix.createStreamRedactor();
+    const out1 = s1.push("pre:") + s1.push("demo1234") + s1.push("-abcdef987654") + s1.push(":post") + s1.flush();
+    expect(out1).toBe(`pre:${REDACTED_PLACEHOLDER}:post`);
+
+    // 短凭证嵌在长凭证中段
+    const rInfix = new CredentialRedactor(["1234", "demo1234-abcdef987654"]);
+    const s2 = rInfix.createStreamRedactor();
+    const out2 = s2.push("demo1234") + s2.push("-abcdef987654") + s2.flush();
+    expect(out2).toBe(REDACTED_PLACEHOLDER);
+
+    // UTF-16 代理对安全：长度为 8 的凭证 + `😀abcdef`（长度 8），chunk 输出不得产生孤立代理项
+    const rEmoji = new CredentialRedactor(["secret88"]);
+    const s3 = rEmoji.createStreamRedactor();
+    const chunkA = s3.push("😀abcdef");
+    const chunkB = s3.flush();
+    // 检查每一段输出都不含孤立高低代理项（U+D800-U+DFFF）
+    const hasLoneSurrogate = (s: string) => /(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(s);
+    expect(hasLoneSurrogate(chunkA)).toBe(false);
+    expect(hasLoneSurrogate(chunkB)).toBe(false);
+    expect(chunkA + chunkB).toBe("😀abcdef");
+  });
+
+  it("#6 缺值参数后跟 --api-key=<secret> 不回显原值", () => {
+    let msg = "";
+    try {
+      parseArgs(["--model", `--api-key=${FAKE_SECRET}`]);
+    } catch (err) {
+      msg = (err as Error).message;
+    }
+    expect(msg.length).toBeGreaterThan(0);
+    assertNoSecretInText(msg, FAKE_SECRET, "needValue-sensitive-arg");
+    expect(msg).toContain(`--api-key=${REDACTED_PLACEHOLDER}`);
+  });
+
+  it("#8 已脱敏 baseUrl 恢复时禁止使用占位符连接，匹配原端点允许安全重绑定", () => {
+    const redactor = new CredentialRedactor(["local"]);
+    const redactedStored = redactor.redactText("http://localhost:8080");
+    expect(redactedStored).toBe(`http://${REDACTED_PLACEHOLDER}host:8080`);
+
+    // 传回匹配原端点：允许重绑定为真实地址
+    const rebound = resolveResumedBaseUrl(redactedStored, "http://localhost:8080", "https://default.example", redactor);
+    expect(rebound).toEqual({ ok: true, baseUrl: "http://localhost:8080" });
+
+    // 未传且默认端点不匹配：显式拒绝，绝不返回含 [REDACTED] 的损坏地址
+    const rejected = resolveResumedBaseUrl(redactedStored, undefined, "https://default.example", redactor);
+    expect(rejected.ok).toBe(false);
+  });
+
+  it("#9 动态工具参数中的数值标量凭证在写入与旧日志预检中均被保护，协议统计数字不受影响", async () => {
+    const numericSecret = "987654321";
+    const redactor = new CredentialRedactor([numericSecret]);
+    const cwd = makeTempProject();
+    const tracePath = join(cwd, "traces", "num-cred.jsonl");
+
+    // 写入脱敏：tool_use.input 与 tool/started.input 的数值标量被替换，但 usage 统计数字不被破坏
+    const log = new EventLog(tracePath, { redactor });
+    log.append("assistant/message", {
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "n1", name: "auth_tool", input: { pin: 987654321, ok: 42 } }],
+      },
+      usage: { inputTokens: 987654321, outputTokens: 5 },
+      stopReason: "tool_use",
+      sourceEventSeqs: [],
+    });
+    log.append("tool/started", { callId: "n1", toolName: "auth_tool", input: { pin: 987654321 } });
+    const started = log.persisted().find((e) => e.type === "tool/started")!;
+    expect((started.data as { input: { pin: unknown } }).input.pin).toBe(REDACTED_PLACEHOLDER);
+    const asst = log.persisted().find((e) => e.type === "assistant/message")!;
+    expect((asst.data as { usage: { inputTokens: number } }).usage.inputTokens).toBe(987654321);
+
+    // 旧日志预检：未脱敏旧日志中仅数值参数含凭证时也能被检出拦截
+    const legacyPath = join(cwd, "traces", "legacy-num.jsonl");
+    const legacyLog = new EventLog(legacyPath);
+    startSession(legacyLog, {
+      sessionId: "s-num",
+      providerName: "p",
+      model: "m",
+      cwd,
+      mode: "repl",
+      systemPrompt: "sys",
+    });
+    legacyLog.append("tool/started", { callId: "n1", toolName: "auth_tool", input: { pin: 987654321 } });
+    const pre = await preflightTraceCredentials({
+      action: "resume",
+      filePath: legacyPath,
+      redactor,
+      interactive: false,
+      stderr: { write: () => {} },
+    });
+    expect(pre.allowed).toBe(false);
+    expect(pre.inspection.hitsByType).toEqual({ "tool/started": 1 });
+  });
+
+  it("#10 BlockAssembler 裸凭证非法 JSON 不泄露 V8 异常截取的凭证前缀", () => {
+    const redactor = new CredentialRedactor([FAKE_SECRET]);
+    const assembler = new BlockAssembler((s) => redactor.redactText(s));
+    assembler.push({ type: "block-start", index: 0, blockType: "tool_use", id: "j1", name: "bash" });
+    // 直接返回裸假密钥，V8 JSON.parse 原始异常会截取其前 ~10 字符
+    assembler.push({ type: "tool-call-delta", index: 0, argumentsDelta: FAKE_SECRET });
+    assembler.push({ type: "block-end", index: 0 });
+    const block = assembler.blocks()[0] as { inputError?: string };
+    expect(block.inputError).toBeDefined();
+    assertNoSecretInText(block.inputError!, FAKE_SECRET, "raw-json-err-full");
+    assertNoSecretInText(block.inputError!, FAKE_SECRET.slice(0, 8), "raw-json-err-prefix");
+    expect(block.inputError).toContain(REDACTED_PLACEHOLDER);
   });
 });

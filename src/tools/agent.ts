@@ -113,7 +113,7 @@ The task prompt must be self-contained: the subagent does NOT see the current co
     const subId = `${this.options.sessionId}-sub${++this.dispatchCount}-${randomBytes(2).toString("hex")}`;
     const subTracePath = join(cwd, "traces", `${subId}.jsonl`);
     const subLog = new EventLog(subTracePath, ...(redactor !== undefined ? [{ redactor }] : []));
-    const rawPrompt = buildSubagentPrompt(cwd, provider.model);
+    const rawPrompt = buildSubagentPrompt(cwd, provider.model, redactor);
     const systemPrompt = redactor ? redactor.redactText(rawPrompt) : rawPrompt;
     startSession(subLog, {
       sessionId: subId,

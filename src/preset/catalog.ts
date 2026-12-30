@@ -32,7 +32,11 @@ export const BUILTIN_TOOLS: Record<string, ToolFactory> = {
       ...(ctx.sandbox !== undefined ? { sandbox: ctx.sandbox } : {}),
       ...(ctx.redactor !== undefined ? { redactor: ctx.redactor } : {}),
     }),
-  str_replace_editor: (ctx: ToolContext) => new StrReplaceEditorTool({ cwd: ctx.cwd }),
+  str_replace_editor: (ctx: ToolContext) =>
+    new StrReplaceEditorTool({
+      cwd: ctx.cwd,
+      ...(ctx.redactor !== undefined ? { redactor: ctx.redactor } : {}),
+    }),
   glob: (ctx: ToolContext) =>
     new GlobTool({
       cwd: ctx.cwd,

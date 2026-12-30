@@ -1,4 +1,4 @@
-import { redactArgToken } from "./security/credentials.ts";
+import { redactArgToken, redactEmbeddedArgTokens } from "./security/credentials.ts";
 
 /**
  * 命令行参数解析（从 cli.ts 抽出，保持行为不变）。
@@ -62,7 +62,7 @@ export class UnknownArgError extends Error {
   readonly arg: string;
 
   constructor(arg: string) {
-    const safeArg = redactArgToken(arg);
+    const safeArg = redactEmbeddedArgTokens(redactArgToken(arg));
     super(`未知参数：${safeArg}`);
     this.name = "UnknownArgError";
     this.arg = safeArg;
@@ -75,7 +75,8 @@ export class UnknownArgError extends Error {
 const needValue = (flag: string, rest: string[]): string => {
   const value = rest.shift();
   if (value === undefined || value.startsWith("--")) {
-    throw new UnknownArgError(`${flag} 需要一个参数值（当前拿到：${value === undefined ? "无" : value}）`);
+    const shown = value === undefined ? "无" : redactArgToken(value);
+    throw new UnknownArgError(`${flag} 需要一个参数值（当前拿到：${shown}）`);
   }
   return value;
 };

@@ -15,12 +15,17 @@
  */
 import { execSync } from "node:child_process";
 import os from "node:os";
-import { sanitizeChildEnv } from "./security/credentials.ts";
+import { sanitizeChildEnv, type CredentialRedactor } from "./security/credentials.ts";
 
 export type PromptVariant = "v1" | "v2";
 
-export function buildSystemPrompt(cwd: string, model: string, variant: PromptVariant = "v2"): string {
-  const gitBlock = gitStatusSnapshot(cwd);
+export function buildSystemPrompt(
+  cwd: string,
+  model: string,
+  variant: PromptVariant = "v2",
+  redactor?: CredentialRedactor,
+): string {
+  const gitBlock = gitStatusSnapshot(cwd, redactor);
   if (variant === "v1") return v1(cwd, model, gitBlock);
   return v2(cwd, model, gitBlock);
 }
@@ -87,9 +92,9 @@ ${gitBlock}`;
 }
 
 /** git 状态快照：仅仓库内时追加；显式标注「会话开始时的快照」语义 */
-function gitStatusSnapshot(cwd: string): string {
+function gitStatusSnapshot(cwd: string, redactor?: CredentialRedactor): string {
   try {
-    const env = sanitizeChildEnv(process.env);
+    const env = sanitizeChildEnv(process.env, redactor);
     const inside = execSync("git rev-parse --is-inside-work-tree", { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     if (inside !== "true") return "";
     const status = execSync("git status --short --branch", { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -100,8 +105,8 @@ function gitStatusSnapshot(cwd: string): string {
 }
 
 /** 子 agent 系统提示词（M3）：关键差异是「摘要即唯一输出通道」——主上下文只进最终答案 */
-export function buildSubagentPrompt(cwd: string, model: string): string {
-  const gitBlock = gitStatusSnapshot(cwd);
+export function buildSubagentPrompt(cwd: string, model: string, redactor?: CredentialRedactor): string {
+  const gitBlock = gitStatusSnapshot(cwd, redactor);
   return `You are a mo subagent dispatched by the main agent to do focused work in a real repository. Your context is separate: the main agent ONLY sees your final text answer — not your tool calls or intermediate output. The final answer is your only channel.
 
 # Your job

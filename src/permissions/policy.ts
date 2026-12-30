@@ -160,6 +160,14 @@ export function evaluateCommand(cmd: SimpleCommand, ctx: PolicyContext): Verdict
     if (words.some((w) => w.uncertain)) return ask("ask:allowlist-uncertain-arg"); // 白名单命中但含展开成分
     const write = cmd.redirects.find(isFileWriteRedirect);
     if (write) return ask("ask:allowlist-with-write"); // 白名单命令 + 写重定向 = 脱离只读保证
+    // 文件输入重定向（如 `cat < .npmrc`、`head < .env`）：目标同样是文件读路径，须过敏感与受保护文件检查
+    for (const rd of cmd.redirects) {
+      if (rd.target === null || rd.op.endsWith("<<") || rd.op.endsWith("<<<")) continue;
+      if (rd.target.uncertain || rd.target.text === "") return ask("ask:allowlist-uncertain-redirect");
+      const abs = normalizePath(rd.target.text, ctx.cwd, ctx.home);
+      if (isSensitivePath(abs, ctx.cwd, ctx.home)) return ask("ask:sensitive-read");
+      if (isProtectedProjectFile(abs)) return ask("ask:protected-file-read");
+    }
     // 敏感读（终审 F3）：白名单命令读敏感路径（~/.ssh、/etc、~/.netrc…）→ ask——
     // 凭据入上下文需人工过目。递归遍历类命令（find/rg/fd、grep -r/-R、ls -R）对敏感祖先目录（如 ~、/）
     // 同样降 ask，与文件工具 glob/grep 保持同一口径。参数是 pattern 还是路径无法静态区分，宁可多问（fail-closed）

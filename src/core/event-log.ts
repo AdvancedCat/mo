@@ -20,7 +20,7 @@ type Listener = (event: EventEnvelope) => void;
 
 export interface EventRedactor {
   redactText(text: string): string;
-  redactValue<T>(value: T): T;
+  redactEventData(type: string, data: unknown): unknown;
 }
 
 export interface EventLogLoadOptions {
@@ -90,7 +90,7 @@ export class EventLog {
   }
 
   private makeEvent(type: string, data: unknown): EventEnvelope {
-    const safeData = this.redactor ? this.redactor.redactValue(data) : data;
+    const safeData = this.redactor ? this.redactor.redactEventData(type, data) : data;
     return { type, seq: this.nextSeq++, time: new Date().toISOString(), v: EVENT_SCHEMA_VERSION, data: safeData };
   }
 

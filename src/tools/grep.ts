@@ -118,8 +118,10 @@ Usage notes:
         return true; // 单文件不可读：跳过
       }
       if (content.includes("\0")) return true; // 二进制（ripgrep 同款 NUL 判定）
+      // ADR-0010：在拆行与插行号之前先对原始文件内容脱敏（保留换行数），防止多行已知凭证被行号拆碎绕过匹配
+      const safeContent = this.redactor ? this.redactor.redactMultilinePreservingLines(content) : content;
       searched += 1;
-      const rows = content.split("\n");
+      const rows = safeContent.split("\n");
       for (let i = 0; i < rows.length; i++) {
         if (re.test(rows[i] ?? "")) {
           if (!push(`${display}:${i + 1}:${rows[i]}`)) return false;
