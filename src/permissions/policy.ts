@@ -25,6 +25,7 @@ import {
 } from "./rules.ts";
 import { parseCommand, type ShellRedirect, type SimpleCommand, type ShellWord } from "./shell-parser.ts";
 import { resolveToolPath } from "../tools/path.ts";
+import { isProtectedProjectFile } from "../security/credentials.ts";
 
 export type Verdict =
   | { kind: "allow"; ruleId: string }
@@ -62,12 +63,16 @@ export function evaluateCall(toolName: string, input: unknown, ctx: PolicyContex
       const rawPath = (input as { path?: unknown } | null)?.path;
       if (typeof rawPath === "string" && rawPath.trim().length > 0) {
         const abs = resolveToolPath(ctx.cwd, rawPath);
+        const command = (input as { command?: unknown } | null)?.command;
         if (isSensitivePath(abs, ctx.cwd, ctx.home)) {
-          const command = (input as { command?: unknown } | null)?.command;
           if (command === "create" || command === "str_replace") {
             return deny("danger:write-sensitive-path", `写敏感路径不允许：${rawPath}（凭据/系统配置区），请在工作区内完成`);
           }
           return ask("ask:sensitive-read");
+        }
+        // ADR-0010：工作区内受保护凭证文件（如 .env）显式 view 降为 ask；写操作不借道硬 deny
+        if (command === "view" && isProtectedProjectFile(abs)) {
+          return ask("ask:protected-file-read");
         }
       }
       return allow("allowlist:editor-tool");
@@ -78,6 +83,9 @@ export function evaluateCall(toolName: string, input: unknown, ctx: PolicyContex
         const abs = resolveToolPath(ctx.cwd, rawPath);
         if (isSensitivePath(abs, ctx.cwd, ctx.home) || containsSensitivePath(abs, ctx.cwd, ctx.home)) {
           return ask("ask:sensitive-read");
+        }
+        if (isProtectedProjectFile(abs)) {
+          return ask("ask:protected-file-read");
         }
       }
       return allow("allowlist:readonly-tool");
@@ -152,6 +160,14 @@ export function evaluateCommand(cmd: SimpleCommand, ctx: PolicyContext): Verdict
     if (words.some((w) => w.uncertain)) return ask("ask:allowlist-uncertain-arg"); // 白名单命中但含展开成分
     const write = cmd.redirects.find(isFileWriteRedirect);
     if (write) return ask("ask:allowlist-with-write"); // 白名单命令 + 写重定向 = 脱离只读保证
+    // 文件输入重定向（如 `cat < .npmrc`、`head < .env`）：目标同样是文件读路径，须过敏感与受保护文件检查
+    for (const rd of cmd.redirects) {
+      if (rd.target === null || rd.op.endsWith("<<") || rd.op.endsWith("<<<")) continue;
+      if (rd.target.uncertain || rd.target.text === "") return ask("ask:allowlist-uncertain-redirect");
+      const abs = normalizePath(rd.target.text, ctx.cwd, ctx.home);
+      if (isSensitivePath(abs, ctx.cwd, ctx.home)) return ask("ask:sensitive-read");
+      if (isProtectedProjectFile(abs)) return ask("ask:protected-file-read");
+    }
     // 敏感读（终审 F3）：白名单命令读敏感路径（~/.ssh、/etc、~/.netrc…）→ ask——
     // 凭据入上下文需人工过目。递归遍历类命令（find/rg/fd、grep -r/-R、ls -R）对敏感祖先目录（如 ~、/）
     // 同样降 ask，与文件工具 glob/grep 保持同一口径。参数是 pattern 还是路径无法静态区分，宁可多问（fail-closed）
@@ -161,6 +177,9 @@ export function evaluateCommand(cmd: SimpleCommand, ctx: PolicyContext): Verdict
       const abs = normalizePath(arg.text, ctx.cwd, ctx.home);
       if (isSensitivePath(abs, ctx.cwd, ctx.home) || (recursiveRead && containsSensitivePath(abs, ctx.cwd, ctx.home))) {
         return ask("ask:sensitive-read");
+      }
+      if (isProtectedProjectFile(abs)) {
+        return ask("ask:protected-file-read");
       }
     }
     return allow("allowlist:readonly");

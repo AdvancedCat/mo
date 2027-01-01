@@ -144,6 +144,9 @@ export interface SessionStartData {
    *  prompt 变体不入快照：systemPrompt 全文已落盘，变体只影响新建会话的生成。
    *  旧流无此字段 = 未记录，不拒绝；子会话不记录（子工具集在 subagent/started） */
   preset?: SessionPresetSnapshot;
+  /** 已知凭证保护策略版本标记（ADR-0010，加法演进不 bump v；不存任何凭证本身）。
+   *  旧流无此字段 = 创建于凭证保护启用前，恢复时视为保护状态未知并提示 */
+  credentialProtection?: { version: number };
 }
 
 /** session/start.preset 的形状（M4）——preset/assemble.ts 负责从 PresetConfig 投影 */

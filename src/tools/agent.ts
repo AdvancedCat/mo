@@ -20,6 +20,7 @@ import type { AssistantMessageData, EventEnvelope, TextBlock, TurnEndReason } fr
 import type { ModelProvider } from "../provider/types.ts";
 import type { PermissionGate } from "../permissions/gate.ts";
 import { buildSubagentPrompt } from "../prompt.ts";
+import { CREDENTIAL_PROTECTION_VERSION, type CredentialRedactor } from "../security/credentials.ts";
 import { truncateMiddle } from "./truncate.ts";
 import type { Tool, ToolInvokeContext, ToolOutput } from "./types.ts";
 
@@ -43,6 +44,8 @@ export interface SubagentToolOptions {
   keepChars?: number;
   /** 子 agent 单次派发内的模型调用上限 */
   maxIterations?: number;
+  /** 已知凭证脱敏器（ADR-0010）：主/子会话共享同一策略 */
+  redactor?: CredentialRedactor;
 }
 
 /** 从子流提取最终文本答案与用量统计（同一时刻、同一投影——都来自子 trace 落盘事件） */
@@ -106,11 +109,12 @@ The task prompt must be self-contained: the subagent does NOT see the current co
       return { content: "Invalid input: `task` must be a non-empty string. Describe goal, scope, and the expected report.", isError: true };
     }
 
-    const { cwd, provider, gate, tools } = this.options;
+    const { cwd, provider, gate, tools, redactor } = this.options;
     const subId = `${this.options.sessionId}-sub${++this.dispatchCount}-${randomBytes(2).toString("hex")}`;
     const subTracePath = join(cwd, "traces", `${subId}.jsonl`);
-    const subLog = new EventLog(subTracePath);
-    const systemPrompt = buildSubagentPrompt(cwd, provider.model);
+    const subLog = new EventLog(subTracePath, ...(redactor !== undefined ? [{ redactor }] : []));
+    const rawPrompt = buildSubagentPrompt(cwd, provider.model, redactor);
+    const systemPrompt = redactor ? redactor.redactText(rawPrompt) : rawPrompt;
     startSession(subLog, {
       sessionId: subId,
       providerName: provider.name,
@@ -118,6 +122,7 @@ The task prompt must be self-contained: the subagent does NOT see the current co
       cwd,
       mode: "subagent",
       systemPrompt,
+      ...(redactor !== undefined ? { credentialProtection: { version: CREDENTIAL_PROTECTION_VERSION } } : {}),
     });
     this.options.mainLog.append("subagent/started", {
       prompt: task,
@@ -131,6 +136,13 @@ The task prompt must be self-contained: the subagent does NOT see the current co
       ...(this.options.compactAtTokens !== undefined ? { compactAtTokens: this.options.compactAtTokens } : {}),
       ...(this.options.keepChars !== undefined ? { keepChars: this.options.keepChars } : {}),
       summarize: makeProviderSummarizer(provider),
+      ...(redactor !== undefined ? { redactor } : {}),
+    });
+
+    const projectEndStats = (stats: ReturnType<typeof summarizeSubLog>) => ({
+      modelCalls: stats.modelCalls,
+      inputTokens: stats.inputTokens,
+      outputTokens: stats.outputTokens,
     });
 
     let reason: TurnEndReason;
@@ -144,21 +156,24 @@ The task prompt must be self-contained: the subagent does NOT see the current co
           gate,
           systemPrompt,
           ...(this.options.maxIterations !== undefined ? { maxIterations: this.options.maxIterations } : {}),
+          ...(redactor !== undefined ? { redactor } : {}),
         },
         ctx?.signal ?? new AbortController().signal,
       );
     } catch (err) {
       // 程序缺陷炸穿（runTurn 已兜 provider/context 错误，这里只剩装配缺陷）：
-      // 调度终点事件仍要入流，主流的观测不缺角
+      // 调度终点事件仍要入流，主流的观测不缺角；仅显式投影统计字段，不夹带未截断正文
       const stats = summarizeSubLog(subLog.persisted());
-      this.options.mainLog.append("subagent/end", { reason: "error", ...stats });
+      this.options.mainLog.append("subagent/end", { reason: "error", ...projectEndStats(stats) });
       throw err;
     }
 
     const stats = summarizeSubLog(subLog.persisted());
-    this.options.mainLog.append("subagent/end", { reason, ...stats });
+    this.options.mainLog.append("subagent/end", { reason, ...projectEndStats(stats) });
+    // ADR-0010：在 16k 摘要截断前先脱敏，避免切点残留半截凭证
+    const safeText = redactor ? redactor.redactText(stats.text) : stats.text;
     const summary = truncateMiddle(
-      stats.text,
+      safeText,
       MAX_SUMMARY_CHARS,
       "summary",
       "Dispatch a narrower follow-up task asking for the specifics you need.",

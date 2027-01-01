@@ -7,6 +7,7 @@
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
+import readline from "node:readline/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventLog } from "./core/event-log.ts";
 import { startSession } from "./core/session.ts";
@@ -27,8 +28,131 @@ import { TuiFrontend } from "./frontend/tui.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { parseArgs, UnknownArgError, USAGE, type CliArgs } from "./args.ts";
 import { loadDotEnv } from "./env.ts";
+import {
+  CREDENTIAL_PROTECTION_VERSION,
+  NOOP_REDACTOR,
+  REDACTED_PLACEHOLDER,
+  createCredentialRedactor,
+  formatTraceCredentialSummary,
+  inspectTraceForCredentials,
+  isCredentialEnvName,
+  type CredentialRedactor,
+  type TraceCredentialInspection,
+} from "./security/credentials.ts";
 
 const DEFAULT_MODEL = "glm-5.3";
+
+/** 模块级活跃脱敏器：供顶层致命错误兜底脱敏 stderr，避免异常堆栈泄露已知凭证 */
+let activeRedactor: CredentialRedactor = NOOP_REDACTOR;
+
+export interface TracePreflightOptions {
+  action: "resume" | "fork";
+  filePath: string;
+  redactor: CredentialRedactor;
+  /** fork 时仅校验实际会被复制的 seq <= upToSeq 前缀 */
+  upToSeq?: number;
+  /** 是否存在交互终端确认通道（-p 或非 TTY 必须为 false） */
+  interactive: boolean;
+  stderr?: { write(chunk: string): unknown };
+  /** 交互模式下向用户确认是否继续；缺省按 fail-closed 拒绝 */
+  confirm?: (question: string) => Promise<boolean>;
+}
+
+export interface TracePreflightResult {
+  allowed: boolean;
+  inspection: TraceCredentialInspection;
+}
+
+/**
+ * 旧日志恢复/分叉前只读预检（ADR-0010）：
+ * 必须在 EventLog({load:true}) 物理截尾、forkToFile 拷贝、resumeSession 追加与前端初始化之前调用。
+ * - 命中已知凭证：非交互模式 fail-closed 拒绝；交互模式告警并要求显式确认（默认拒绝）。
+ * - 未命中但缺少保护标记（旧版 trace）：提示保护状态未知（无法排除已轮换旧密钥），不改写历史。
+ */
+export async function preflightTraceCredentials(opts: TracePreflightOptions): Promise<TracePreflightResult> {
+  const stderr = opts.stderr ?? process.stderr;
+  const inspection = inspectTraceForCredentials(
+    opts.filePath,
+    opts.redactor,
+    opts.upToSeq !== undefined ? { upToSeq: opts.upToSeq } : {},
+  );
+  const label = opts.action === "resume" ? "恢复（--resume）" : "分叉（--fork）";
+
+  if (inspection.matchedEvents > 0) {
+    const summary = formatTraceCredentialSummary(inspection);
+    if (!opts.interactive) {
+      stderr.write(
+        `已拒绝${label}：历史 trace 检测到已知凭证，${summary}。\n` +
+        `（非交互模式下不自动发送含凭证旧日志给模型，也未修改/复制该文件；请清理或新开会话）\n`,
+      );
+      return { allowed: false, inspection };
+    }
+    stderr.write(
+      `警告：待${label}的历史 trace 检测到已知凭证，${summary}。\n` +
+      `（继续将会把历史事件发送给模型并在终端重建视图；历史文件不会被批量改写）\n`,
+    );
+    const ok = opts.confirm ? await opts.confirm("仍要继续吗？[y/N] ") : false;
+    if (!ok) {
+      stderr.write(`已取消${label}，未修改历史 trace。\n`);
+      return { allowed: false, inspection };
+    }
+    return { allowed: true, inspection };
+  }
+
+  if (inspection.unprotectedLegacy) {
+    stderr.write(
+      `提示：该历史 trace 创建于凭证保护启用前（缺少保护标记），无法排除已轮换的历史凭证；建议核对来源或在必要时新开会话。\n`,
+    );
+  }
+  return { allowed: true, inspection };
+}
+
+/**
+ * 恢复/分叉的端点解析与校验（ADR-0010，遵循验证三律 3「要么沿用、要么显式拒绝」）：
+ * - 原会话 baseUrl 不含脱敏占位符：沿用既有策略（显式传入不同值拒绝，否则沿用原值）。
+ * - 原会话 baseUrl 含 [REDACTED]：有损脱敏结果无法唯一验证原端点身份（不同端点脱敏后可能碰撞），
+ *   禁止把占位符当真实地址，也禁止凭脱敏串相等放行——一律显式拒绝恢复/分叉，要求新开会话。
+ */
+export function resolveResumedBaseUrl(
+  startBaseUrl: string | undefined,
+  argBaseUrl: string | undefined,
+  currentBaseUrl: string,
+  redactor: CredentialRedactor,
+): { ok: true; baseUrl: string } | { ok: false; message: string } {
+  if (startBaseUrl === undefined) {
+    return { ok: true, baseUrl: currentBaseUrl };
+  }
+  if (startBaseUrl.includes(REDACTED_PLACEHOLDER)) {
+    return {
+      ok: false,
+      message:
+        `恢复/分叉拒绝沿用已脱敏的端点：${startBaseUrl}。\n` +
+        `（脱敏后的占位符无法唯一验证原端点身份，且禁止以占位符建立连接；请新开会话）`,
+    };
+  }
+  if (argBaseUrl !== undefined && argBaseUrl !== startBaseUrl) {
+    const safeOrig = redactor.redactText(startBaseUrl);
+    const safeArg = redactor.redactText(argBaseUrl);
+    return {
+      ok: false,
+      message: `恢复/分叉不支持切换端点：原会话是 ${safeOrig}，传入 --base-url ${safeArg}。\n（日志=事实；确需换端点请开新会话）`,
+    };
+  }
+  return { ok: true, baseUrl: argBaseUrl === undefined ? startBaseUrl : currentBaseUrl };
+}
+
+/** 交互 TTY 下的一次性确认提问（默认拒绝，仅 y/yes 放行） */
+async function confirmOnTty(question: string): Promise<boolean> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = (await rl.question(question)).trim().toLowerCase();
+    return answer === "y" || answer === "yes";
+  } catch {
+    return false;
+  } finally {
+    rl.close();
+  }
+}
 
 export interface UiSelectionResult {
   ui: "tui" | "line";
@@ -74,7 +198,8 @@ export function envPositiveInt(name: string, fallback: number): number {
   if (raw === undefined || raw === "") return fallback;
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) {
-    throw new InvalidEnvValueError(`${name} 需要正整数，当前值「${raw}」无法解析`);
+    const shown = isCredentialEnvName(name) ? "[REDACTED]" : `「${raw}」`;
+    throw new InvalidEnvValueError(`${name} 需要正整数，当前值 ${shown} 无法解析`);
   }
   return value;
 }
@@ -98,7 +223,8 @@ async function main(): Promise<void> {
   // 仓库根的 .env 提供持久化配置（已被 gitignore；显式环境变量优先）
   // 用 fileURLToPath 而非 import.meta.dirname：后者 Node 20.11+ 才有，
   // 在 18 上是 undefined，会让 join 抛出难以定位的 TypeError
-  loadDotEnv(join(fileURLToPath(new URL("../", import.meta.url)), ".env"));
+  const installRoot = fileURLToPath(new URL("../", import.meta.url));
+  loadDotEnv(join(installRoot, ".env"));
   // 工具的实际工作目录：resume/fork 时会被切回原会话目录（chdirToSessionCwd）
   let cwd = process.cwd();
 
@@ -126,6 +252,15 @@ async function main(): Promise<void> {
   /** 生效的内置 preset 名（--preset 显式传入；resume/fork 未显式时沿用原会话——见 applySessionPreset） */
   let presetName = args.presetName;
   let baseUrl = args.baseUrl ?? process.env.MO_BASE_URL ?? "https://open.bigmodel.cn/api/anthropic";
+  // 尽早构建会话级已知凭证脱敏器（早于数值 env 校验，防止误填密钥到 MO_COMPACT_AT 时回显原值）
+  let redactor = createCredentialRedactor({
+    explicitValues: [args.apiKey, apiKey],
+    env: process.env,
+    dirs: [cwd, installRoot],
+    urls: [baseUrl],
+  });
+  activeRedactor = redactor;
+
   // 数值配置尽早校验（第六轮评审 F1）：非法值在这里退出，而不是等到压缩静默失效时才发现
   let compactAtTokens: number;
   let compactKeepChars: number;
@@ -134,7 +269,7 @@ async function main(): Promise<void> {
     compactKeepChars = envPositiveInt("MO_COMPACT_KEEP_CHARS", DEFAULT_KEEP_CHARS);
   } catch (err) {
     if (err instanceof InvalidEnvValueError) {
-      process.stderr.write(`${err.message}\n`);
+      process.stderr.write(`${redactor.redactText(err.message)}\n`);
       process.exit(2);
     }
     throw err;
@@ -163,8 +298,14 @@ async function main(): Promise<void> {
    *  显式 --model 与原模型不同时明确拒绝——静默切换会让 systemPrompt 的模型声明
    *  与实际 provider 不符且事件流无审计记录 */
   const applySessionModel = (start: { model?: string }): void => {
+    if (start.model !== undefined && start.model.includes(REDACTED_PLACEHOLDER)) {
+      process.stderr.write(`恢复/分叉拒绝沿用已脱敏的模型名：${start.model}。\n（无法唯一验证原会话绑定模型；请新开会话）\n`);
+      process.exit(2);
+    }
     if (args.model !== undefined && start.model !== undefined && args.model !== start.model) {
-      process.stderr.write(`恢复/分叉不支持切换模型：原会话是 ${start.model}，传入 --model ${args.model}。\n（日志=事实：systemPrompt 与事件流都绑定原模型；确需换模型请开新会话）\n`);
+      const safeOrig = redactor.redactText(start.model);
+      const safeArg = redactor.redactText(args.model);
+      process.stderr.write(`恢复/分叉不支持切换模型：原会话是 ${safeOrig}，传入 --model ${safeArg}。\n（日志=事实：systemPrompt 与事件流都绑定原模型；确需换模型请开新会话）\n`);
       process.exit(2);
     }
     if (start.model !== undefined) model = start.model;
@@ -175,11 +316,12 @@ async function main(): Promise<void> {
    *  会让后续调用打到另一个服务而无审计痕迹；未显式传入时沿用原端点（防 env 漂移）。
    *  旧流无此字段 = 未记录，不拒绝也不沿用 */
   const applySessionBaseUrl = (start: { baseUrl?: string }): void => {
-    if (args.baseUrl !== undefined && start.baseUrl !== undefined && args.baseUrl !== start.baseUrl) {
-      process.stderr.write(`恢复/分叉不支持切换端点：原会话是 ${start.baseUrl}，传入 --base-url ${args.baseUrl}。\n（日志=事实；确需换端点请开新会话）\n`);
+    const resolvedUrl = resolveResumedBaseUrl(start.baseUrl, args.baseUrl, baseUrl, redactor);
+    if (!resolvedUrl.ok) {
+      process.stderr.write(`${resolvedUrl.message}\n`);
       process.exit(2);
     }
-    if (args.baseUrl === undefined && start.baseUrl !== undefined) baseUrl = start.baseUrl;
+    baseUrl = resolvedUrl.baseUrl;
   };
 
   /** 恢复/分叉的 preset 沿用策略（M4，与 model/baseUrl 同模式）：未显式传入时
@@ -200,23 +342,46 @@ async function main(): Promise<void> {
     }
   };
 
+  // 防误配：若 model 本身命中已知凭证（如误把 API key 填进 MO_MODEL），启动前显式拒绝，避免把占位符写入绑定字段
+  if (!args.resumeFile && !args.forkFile && redactor.containsKnownCredential(model)) {
+    process.stderr.write("启动被拒绝：当前模型配置（--model / MO_MODEL）包含已知凭证值，请检查配置。\n");
+    process.exit(2);
+  }
+
+  const isInteractive = args.prompt === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true;
+
   if (args.resumeFile) {
-    // 先只读校验原 cwd 并切换（第三轮评审 F3）：失败必须发生在任何 trace 写入之前，
-    // 否则 trace 里会留下「成功恢复」的假象事件
+    // 先只读校验原 cwd 并做旧日志凭证预检（第三轮评审 F3 + ADR-0010）：
+    // 失败或拒绝必须发生在任何物理截尾、trace 写入与前端初始化之前
     traceFile = resolve(args.resumeFile);
     const start = readSessionStart(traceFile);
+    redactor = createCredentialRedactor({
+      explicitValues: [args.apiKey, apiKey],
+      env: process.env,
+      dirs: [cwd, start.cwd, installRoot],
+      urls: [baseUrl, start.baseUrl],
+    });
+    activeRedactor = redactor;
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
     applySessionModel(start);
     applySessionBaseUrl(start);
     applySessionPreset(start);
-    log = new EventLog(traceFile, { load: true });
-    const outcome = resumeSession(log, { reason: "resume" });
-    systemPrompt = outcome.systemPrompt;
+    const preflight = await preflightTraceCredentials({
+      action: "resume",
+      filePath: traceFile,
+      redactor,
+      interactive: isInteractive,
+      confirm: confirmOnTty,
+    });
+    if (!preflight.allowed) process.exit(2);
+    log = new EventLog(traceFile, { load: true, redactor });
+    const outcome = resumeSession(log, { reason: "resume", redactor });
+    systemPrompt = redactor.redactText(outcome.systemPrompt);
     resumeBanner = `已恢复会话 ${outcome.originalSessionId} · 加载 ${outcome.eventsLoaded} 事件` +
       (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "");
   } else if (args.forkFile) {
-    // 同上：先校验源 trace 的原 cwd，再创建目标文件（失败不留半成品）。
+    // 同上：先校验源 trace 的原 cwd 与切点前缀凭证，再创建目标文件（失败不留半成品）。
     // 显式 --trace 的相对路径必须在 chdir **之前**按启动目录解析——
     // 否则用户在 A 目录传 ./fork.jsonl，文件会落到原会话目录 B（第四轮评审 F3）；
     // 默认路径（未显式指定）仍按原会话目录生成——新会话与原会话同仓库；
@@ -224,22 +389,42 @@ async function main(): Promise<void> {
     const source = resolve(args.forkFile);
     const explicitTarget = args.traceFile !== undefined ? resolve(cwd, args.traceFile) : undefined;
     const start = readSessionStart(source);
+    redactor = createCredentialRedactor({
+      explicitValues: [args.apiKey, apiKey],
+      env: process.env,
+      dirs: [cwd, start.cwd, installRoot],
+      urls: [baseUrl, start.baseUrl],
+    });
+    activeRedactor = redactor;
     chdirToSessionCwd(start.cwd);
     cwd = start.cwd;
     applySessionModel(start);
     applySessionBaseUrl(start);
     applySessionPreset(start);
+    const preflight = await preflightTraceCredentials({
+      action: "fork",
+      filePath: source,
+      redactor,
+      ...(args.forkAt !== undefined ? { upToSeq: args.forkAt } : {}),
+      interactive: isInteractive,
+      confirm: confirmOnTty,
+    });
+    if (!preflight.allowed) process.exit(2);
     traceFile = explicitTarget ?? join(cwd, "traces", `${sessionId}.jsonl`);
     const copied = forkToFile(source, traceFile, args.forkAt);
-    log = new EventLog(traceFile, { load: true });
-    const outcome = resumeSession(log, { reason: "fork", ...(args.forkAt !== undefined ? { forkAtSeq: args.forkAt } : {}) });
-    systemPrompt = outcome.systemPrompt;
+    log = new EventLog(traceFile, { load: true, redactor });
+    const outcome = resumeSession(log, {
+      reason: "fork",
+      ...(args.forkAt !== undefined ? { forkAtSeq: args.forkAt } : {}),
+      redactor,
+    });
+    systemPrompt = redactor.redactText(outcome.systemPrompt);
     resumeBanner = `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件）`;
   } else {
     traceFile = args.traceFile
       ? resolve(args.traceFile)
       : join(cwd, "traces", `${sessionId}.jsonl`);
-    log = new EventLog(traceFile);
+    log = new EventLog(traceFile, { redactor });
   }
   const mode = args.prompt !== undefined ? "print" : "repl";
 
@@ -254,6 +439,7 @@ async function main(): Promise<void> {
       ? new TuiFrontend({
           log,
           runTurn: (text, signal) => runOneTurn(text, signal),
+          redactText: (text) => redactor.redactText(text),
         })
       : new LineFrontend({
           log,
@@ -262,7 +448,12 @@ async function main(): Promise<void> {
         });
   // 装配层只认 Renderer 接口（M4 可替换件之一；换 TUI/Web 新增实现即可）
   const renderer: Renderer = frontend.renderer;
-  const provider = new AnthropicCompatProvider({ apiKey, baseUrl, model });
+  const provider = new AnthropicCompatProvider({
+    apiKey,
+    baseUrl,
+    model,
+    redactText: (text) => redactor.redactText(text),
+  });
   // 权限门禁（M5）：--yes 全放行（eval 自动化）；否则按权限模式走规则引擎 + 模式处置矩阵。
   // 规则引擎的工作区 = 会话 cwd，家目录用于敏感路径判定（~/.ssh 等）。
   const gate: PermissionGate = args.yes
@@ -272,7 +463,7 @@ async function main(): Promise<void> {
   // 不可用即明确报错退出，不静默降级（沙箱是安全边界，静默降级 = 假装安全）。
   let sandbox: SandboxWrapper | undefined;
   if (args.sandbox === "seatbelt") {
-    checkSeatbeltAvailable();
+    checkSeatbeltAvailable(redactor);
     sandbox = new SeatbeltSandbox({ cwd, home: homedir() });
   }
 
@@ -291,9 +482,9 @@ async function main(): Promise<void> {
     }
     throw err;
   }
-  // 新会话的系统提示词按 preset 变体生成（v1=minimal / v2=standard）；
+  // 新会话的系统提示词按 preset 变体生成（v1=minimal / v2=standard），并在入流与首次请求前统一脱敏；
   // resume/fork 沿用流中 session/start 落盘的原文（日志=事实）
-  if (systemPrompt === undefined) systemPrompt = buildSystemPrompt(cwd, model, resolved.config.prompt);
+  if (systemPrompt === undefined) systemPrompt = redactor.redactText(buildSystemPrompt(cwd, model, resolved.config.prompt, redactor));
   // 工具集全权由 preset 决定（catalog + 插件 → 工厂实例化；子集先于主集，
   // agent 工厂经 ctx.subagentTools 消费——见 preset/assemble.ts）
   const { tools } = assembleTools(resolved, {
@@ -307,15 +498,27 @@ async function main(): Promise<void> {
     compactAtTokens,
     keepChars: compactKeepChars,
     loop: resolved.config.loop,
+    redactor,
   });
   const contextManager = new ContextManager(log, {
     compactAtTokens,
     keepChars: compactKeepChars,
     summarize: makeProviderSummarizer(provider),
+    redactor,
   });
 
   if (!args.resumeFile && !args.forkFile) {
-    startSession(log, { sessionId, providerName: provider.name, model, cwd, mode, systemPrompt, baseUrl, preset: presetSnapshot(resolved.config) });
+    startSession(log, {
+      sessionId,
+      providerName: provider.name,
+      model,
+      cwd,
+      mode,
+      systemPrompt,
+      baseUrl,
+      preset: presetSnapshot(resolved.config),
+      credentialProtection: { version: CREDENTIAL_PROTECTION_VERSION },
+    });
   }
 
   const runOneTurn = async (userText: string, signal: AbortSignal): Promise<TurnEndReason> => {
@@ -331,6 +534,7 @@ async function main(): Promise<void> {
         // LoopPolicy（M4）展开进 LoopDeps 既有字段——loop 对 preset 零感知
         maxIterations: resolved.config.loop.maxIterations,
         maxTokens: resolved.config.loop.maxTokens,
+        redactor,
       },
       signal,
     );
@@ -356,7 +560,8 @@ const invokedDirectly =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 if (invokedDirectly) {
   main().catch((err) => {
-    process.stderr.write(`致命错误：${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+    const raw = err instanceof Error ? (err.stack ?? err.message) : String(err);
+    process.stderr.write(`致命错误：${activeRedactor.redactText(raw)}\n`);
     process.exit(1);
   });
 }

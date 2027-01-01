@@ -20,6 +20,7 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOME_CREDENTIAL_FILES, HOME_SENSITIVE_DIRS } from "./rules.ts";
+import { sanitizeChildEnv, type CredentialRedactor } from "../security/credentials.ts";
 
 /** 沙箱包装器：bash 工具的 spawn 缝（ToolContext.sandbox 注入） */
 export interface SandboxWrapper {
@@ -71,8 +72,9 @@ export function buildSeatbeltProfile(opts: SeatbeltOptions): string {
 }
 
 /** 验证 sandbox-exec 可用（缺席/失败时装配层明确报错，不静默降级） */
-export function checkSeatbeltAvailable(): void {
+export function checkSeatbeltAvailable(redactor?: CredentialRedactor): void {
   const r = spawnSync("sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], {
+    env: sanitizeChildEnv(process.env, redactor),
     stdio: "ignore",
   });
   if (r.error !== undefined || r.status !== 0) {

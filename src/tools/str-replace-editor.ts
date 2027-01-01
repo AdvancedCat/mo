@@ -9,6 +9,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { displayToolPath, resolveToolPath } from "./path.ts";
+import type { CredentialRedactor } from "../security/credentials.ts";
 import type { Tool, ToolOutput } from "./types.ts";
 
 /** view 默认/单次上限（行）——对齐 Claude Code Read 的 2000 */
@@ -17,6 +18,8 @@ const VIEW_DEFAULT_LINES = 2000;
 export interface StrReplaceEditorOptions {
   /** 相对路径的解析根（一般是会话工作目录） */
   cwd: string;
+  /** 已知凭证脱敏器（ADR-0010）：view 在拆行与 offset/limit 裁剪前脱敏，保留原始行号 */
+  redactor?: CredentialRedactor;
 }
 
 export class StrReplaceEditorTool implements Tool {
@@ -59,9 +62,11 @@ Path resolution: absolute paths are normalized as-is; relative paths resolve aga
   /** 本会话内 view 过的文件（view-before-edit 防呆，Claude Code 同款约束） */
   private viewedFiles = new Set<string>();
   private readonly cwd: string;
+  private readonly redactor: CredentialRedactor | undefined;
 
   constructor(options: StrReplaceEditorOptions) {
     this.cwd = options.cwd;
+    this.redactor = options.redactor;
   }
 
   async invoke(input: Record<string, unknown>): Promise<ToolOutput> {
@@ -101,9 +106,11 @@ Path resolution: absolute paths are normalized as-is; relative paths resolve aga
       return { content: `Refusing to view binary/non-UTF-8 file: ${shown}`, isError: true };
     }
 
-    const lines = raw.split("\n");
+    // ADR-0010：在拆行、插行号与 offset/limit 裁剪前先脱敏（保留换行数），防多行已知凭证被拆分泄露
+    const safeRaw = this.redactor ? this.redactor.redactMultilinePreservingLines(raw) : raw;
+    const lines = safeRaw.split("\n");
     // 末尾换行会产生一个空尾元素；显示时保留总行数为「真实行数」
-    const totalLines = raw.endsWith("\n") ? lines.length - 1 : lines.length;
+    const totalLines = safeRaw.endsWith("\n") ? lines.length - 1 : lines.length;
     const offset = typeof input.offset === "number" && input.offset >= 1 ? Math.floor(input.offset) : 1;
     const limit =
       typeof input.limit === "number" && input.limit >= 1 ? Math.floor(input.limit) : VIEW_DEFAULT_LINES;

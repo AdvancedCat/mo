@@ -1,3 +1,5 @@
+import { redactArgToken, redactEmbeddedArgTokens } from "./security/credentials.ts";
+
 /**
  * 命令行参数解析（从 cli.ts 抽出，保持行为不变）。
  */
@@ -55,14 +57,15 @@ export const USAGE = `mo — minimal coding agent
 环境变量：MO_API_KEY / MO_BASE_URL / MO_MODEL（可持久化在仓库根的 .env 里，已有环境变量优先）
 `;
 
-/** 未知参数错误：由 cli.ts 捕获后打印用法并 exit(2)。 */
+/** 未知参数错误：由 cli.ts 捕获后打印用法并 exit(2)（ADR-0010：避免 `--api-key=<val>` 形态回显原文）。 */
 export class UnknownArgError extends Error {
   readonly arg: string;
 
   constructor(arg: string) {
-    super(`未知参数：${arg}`);
+    const safeArg = redactEmbeddedArgTokens(redactArgToken(arg));
+    super(`未知参数：${safeArg}`);
     this.name = "UnknownArgError";
-    this.arg = arg;
+    this.arg = safeArg;
   }
 }
 
@@ -72,7 +75,8 @@ export class UnknownArgError extends Error {
 const needValue = (flag: string, rest: string[]): string => {
   const value = rest.shift();
   if (value === undefined || value.startsWith("--")) {
-    throw new UnknownArgError(`${flag} 需要一个参数值（当前拿到：${value === undefined ? "无" : value}）`);
+    const shown = value === undefined ? "无" : redactArgToken(value);
+    throw new UnknownArgError(`${flag} 需要一个参数值（当前拿到：${shown}）`);
   }
   return value;
 };

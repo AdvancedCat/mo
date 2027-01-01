@@ -18,9 +18,16 @@ import { EVENT_SCHEMA_VERSION, type EventEnvelope } from "./types.ts";
 
 type Listener = (event: EventEnvelope) => void;
 
+export interface EventRedactor {
+  redactText(text: string): string;
+  redactEventData(type: string, data: unknown): unknown;
+}
+
 export interface EventLogLoadOptions {
   /** true：从 filePath 重建 store 与 nextSeq（resume/fork 启动路径） */
   load?: boolean;
+  /** 可选已知凭证脱敏器（ADR-0010）：入流落盘与瞬态广播统一对副本脱敏 */
+  redactor?: EventRedactor;
 }
 
 export class EventLogLoadError extends Error {
@@ -35,10 +42,12 @@ export class EventLog {
   private store: EventEnvelope[] = [];
   private listeners = new Set<Listener>();
   private nextSeq = 1;
+  private readonly redactor: EventRedactor | undefined;
 
   /** filePath 传 null 表示纯内存模式（测试用） */
   constructor(filePath: string | null, options: EventLogLoadOptions = {}) {
     this.filePath = filePath;
+    this.redactor = options.redactor;
     if (filePath) {
       mkdirSync(dirname(filePath), { recursive: true });
       if (options.load) {
@@ -81,7 +90,8 @@ export class EventLog {
   }
 
   private makeEvent(type: string, data: unknown): EventEnvelope {
-    return { type, seq: this.nextSeq++, time: new Date().toISOString(), v: EVENT_SCHEMA_VERSION, data };
+    const safeData = this.redactor ? this.redactor.redactEventData(type, data) : data;
+    return { type, seq: this.nextSeq++, time: new Date().toISOString(), v: EVENT_SCHEMA_VERSION, data: safeData };
   }
 
   private notify(event: EventEnvelope): void {
@@ -90,7 +100,8 @@ export class EventLog {
         listener(event);
       } catch (err) {
         // 渲染层异常不能波及内核；M1 直接吞掉（渲染层自身负责输出诊断）
-        console.error(`[mo] 事件订阅者异常: ${String(err)}`);
+        const msg = this.redactor ? this.redactor.redactText(String(err)) : String(err);
+        console.error(`[mo] 事件订阅者异常: ${msg}`);
       }
     }
   }

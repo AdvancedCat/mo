@@ -15,6 +15,8 @@ export interface AnthropicProviderConfig {
   baseUrl: string; // 形如 https://open.bigmodel.cn/api/anthropic
   model: string;
   maxRetries?: number; // 默认 3
+  /** 可选脱敏函数（ADR-0010）：HTTP/SSE 错误响应在 300/500 字符截断前脱敏 */
+  redactText?: (text: string) => string;
 }
 
 // ===== wire 类型（只写用到的字段；snake_case 与 API 文档一致） =====
@@ -65,6 +67,7 @@ export interface SseEvent {
 export async function* parseSse(
   input: AsyncIterable<string | Uint8Array>,
   signal?: AbortSignal,
+  redactText?: (text: string) => string,
 ): AsyncGenerator<SseEvent> {
   const decoder = new TextDecoder();
   let buffer = "";
@@ -77,15 +80,15 @@ export async function* parseSse(
     while ((sep = buffer.indexOf("\n\n")) !== -1) {
       const frame = buffer.slice(0, sep);
       buffer = buffer.slice(sep + 2);
-      const parsed = parseFrame(frame);
+      const parsed = parseFrame(frame, redactText);
       if (parsed) yield parsed;
     }
   }
-  const tail = parseFrame(buffer);
+  const tail = parseFrame(buffer, redactText);
   if (tail) yield tail;
 }
 
-function parseFrame(frame: string): SseEvent | null {
+function parseFrame(frame: string, redactText?: (text: string) => string): SseEvent | null {
   let event = "message"; // SSE 默认 event 类型是 message；Anthropic 总是显式给 event 行
   const dataLines: string[] = [];
   for (const line of frame.split("\n")) {
@@ -98,8 +101,9 @@ function parseFrame(frame: string): SseEvent | null {
   try {
     return { event, data: JSON.parse(raw) as unknown };
   } catch {
-    // 非 JSON 的 data（如网关错误页）——原样抛给上层判断
-    throw new ProviderError(`SSE data is not JSON: ${raw.slice(0, 300)}`);
+    // 非 JSON 的 data（如网关错误页）——截断前先脱敏再抛给上层判断
+    const safeRaw = redactText ? redactText(raw) : raw;
+    throw new ProviderError(`SSE data is not JSON: ${safeRaw.slice(0, 300)}`);
   }
 }
 
@@ -138,8 +142,9 @@ export class AnthropicCompatProvider implements ModelProvider {
     const response = await this.fetchWithRetry(body, request.signal);
     if (!response.ok) {
       const text = await response.text().catch(() => "");
+      const safeText = this.config.redactText ? this.config.redactText(text) : text;
       throw new ProviderError(
-        `API ${response.status}: ${text.slice(0, 500)}`,
+        `API ${response.status}: ${safeText.slice(0, 500)}`,
         response.status,
         response.status === 429 || response.status >= 500,
       );
@@ -190,7 +195,7 @@ export class AnthropicCompatProvider implements ModelProvider {
   private async *chunksFromSse(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<StreamChunk> {
     let stopReason = "end_turn";
     try {
-      for await (const sse of parseSse(body, signal)) {
+      for await (const sse of parseSse(body, signal, this.config.redactText)) {
         const payload = sse.data as SsePayload;
         const type = sse.event;
         if (type === "error" || payload.error) {

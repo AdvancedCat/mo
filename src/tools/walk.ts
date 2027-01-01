@@ -8,6 +8,7 @@
  */
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { isProtectedProjectFile } from "../security/credentials.ts";
 
 /** 遍历安全阀：触达即停止并在返回值如实报告 */
 export const MAX_VISITED = 50_000;
@@ -52,6 +53,8 @@ export function walkFiles(
         if (IGNORED_DIRS.has(entry.name)) continue;
         if (!walk(join(dir, entry.name), relPath)) return false;
       } else if (entry.isFile()) {
+        // ADR-0010：隐式目录遍历默认跳过受保护项目凭证文件（.env、私钥等），保留 .env.example 与普通源码
+        if (isProtectedProjectFile(entry.name)) continue;
         if (!visit(join(dir, entry.name), relPath)) return false;
       }
     }
