@@ -41,3 +41,13 @@ mo 是一个从零构建、持续向产品级演进的 CodeAgent 项目（TypeSc
    - `main` 既有问题与低风险/极端边角默认**不扩大本 PR 改动面**，改为落决策文档记录已知边界或另开 follow-up。
 4. **两轮收口（Stopping Rule）**：首轮审完集中修复后，仅在修复涉及核心逻辑/安全规则时做第 2 轮 **verify-only 增量复核**（只核对增量 commit 是否修妥且无新回归，禁止开新坑）；不进入第 3 轮。
 
+## PR 交付与协同工作流入口（2027-01-01 起）
+
+流程细则不堆砌在本文，统一按需加载 `.agents/skills/` 并以确定性脚本作为唯一事实来源（决策见 `docs/decisions/2027-01-01-pr-delivery-workflow.md`）：
+
+- **主入口路由**：`.agents/skills/pr-workflow/SKILL.md`（目标对齐 → 路由到 `feature` / `bugfix` / `refactor` / `stack` / `babysit` / `shipping` Playbook）；
+- **编码前探索与设计**：`.agents/skills/code-explore/SKILL.md`（How / Why / Architect）；
+- **写/验分离验证**：`.agents/skills/pr-verifier/SKILL.md` + `pnpm run verify -- --base <base> --markdown`（生成绑定 HEAD SHA 的 `PASS` / `PASS+NOTES` / `FAIL` 凭证）；
+- **本地硬门禁与栈运维**：`pnpm run arch`（五层架构与内核 stdio 静态守卫）、`pnpm run stack status|babysit|ship`（Stacked PR 状态观测、托管诊断与自下而上合入）。
+
+

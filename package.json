@@ -15,7 +15,10 @@
     "mo": "tsx src/cli.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "arch": "node scripts/check-arch-boundaries.mjs",
     "hygiene": "node scripts/check-repo-hygiene.mjs",
+    "verify": "node scripts/verify-pr.mjs",
+    "stack": "node scripts/pr-stack.mjs",
     "eval": "bash scripts/run-eval.sh"
   },
   "devDependencies": {
