@@ -29,6 +29,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run arch
       - run: pnpm run typecheck
       - run: pnpm test
       - name: CLI launcher smoke test
