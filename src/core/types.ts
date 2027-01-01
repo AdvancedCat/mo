@@ -115,13 +115,16 @@ export interface EventEnvelope<T = unknown> {
  * - compaction/start | compaction/end   压缩边界；end 携带 summary 与 cutSeq，
  *                                       投影在 cutSeq 处替换（dsh surfaceOp: replace 语义）
  *
- * 子 agent 调度（M3）：
- * - subagent/started   子 agent 会话启动（任务 prompt、子 trace 路径、模型、工具集）
- * - subagent/end       子 agent 会话结束（turn 原因、模型调用数、token 用量）
+ * 子 agent 调度（M3；ADR-0011 扩展交付契约）：
+ * - subagent/started   子 agent 会话启动（调用 ID、任务 prompt、子 trace 路径、模型、工具集）
+ * - subagent/end       子 agent 会话结束（调用 ID、turn 原因、末次模型停止原因、交付状态、摘要裁剪标记、模型调用数、token 用量）
  *   两者只入主流供观测与审计，derive 不投影——模型经 agent 工具的 tool/result 读摘要
  */
 
 export type TurnEndReason = "completed" | "max-iterations" | "aborted" | "error";
+
+/** 最终交付可用性状态（ADR-0011）：与执行终止 TurnEndReason 及恢复合成 origin 正交 */
+export type DeliveryStatus = "complete" | "partial" | "empty" | "failed";
 
 export interface SessionStartData {
   sessionId: string;
@@ -159,8 +162,10 @@ export interface SessionPresetSnapshot {
   subagentTools: string[];
 }
 
-/** 子 agent 调度起点（M3）：主流里 agent 工具执行期间入流；完整事件流在子 trace 文件 */
+/** 子 agent 调度起点（M3；ADR-0011 加法扩展 callId，不 bump schema） */
 export interface SubagentStartedData {
+  /** 父层对应的 tool_use.id（旧日志与直接调用允许缺省） */
+  callId?: string;
   /** 派发给子 agent 的任务原文（与 agent 工具 tool/started.input 同步出现） */
   prompt: string;
   /** 子会话的独立 trace 文件路径（完整事件流，可单独 --replay） */
@@ -170,9 +175,17 @@ export interface SubagentStartedData {
   tools: string[];
 }
 
-/** 子 agent 调度终点：reason 与 runTurn 一致；用量从子流 assistant/message.usage 累加 */
+/** 子 agent 调度终点（M3；ADR-0011 加法扩展交付契约字段，不 bump schema） */
 export interface SubagentEndData {
+  /** 父层对应的 tool_use.id（旧日志与直接调用允许缺省） */
+  callId?: string;
   reason: TurnEndReason;
+  /** 有效末次 assistant/message 的模型停止原因（仅 completed 且无 tool_use 时记录） */
+  terminalStopReason?: StopReason;
+  /** 最终交付可用性（旧日志缺省，渲染层据此保留兼容展示） */
+  delivery?: DeliveryStatus;
+  /** 是否触发 16k 本地摘要裁剪（与模型 max_tokens 输出上限独立） */
+  summaryTruncated?: boolean;
   modelCalls: number;
   inputTokens: number;
   outputTokens: number;
