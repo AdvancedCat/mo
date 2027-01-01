@@ -14,9 +14,10 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { EventLog } from "../core/event-log.ts";
 import { ContextManager, makeProviderSummarizer } from "../core/context-manager.ts";
+import { summarizeSubagentLog, type SubagentSummary } from "../core/delivery.ts";
 import { runTurn } from "../core/loop.ts";
 import { startSession } from "../core/session.ts";
-import type { AssistantMessageData, EventEnvelope, TextBlock, TurnEndReason } from "../core/types.ts";
+import type { TurnEndReason } from "../core/types.ts";
 import type { ModelProvider } from "../provider/types.ts";
 import type { PermissionGate } from "../permissions/gate.ts";
 import { buildSubagentPrompt } from "../prompt.ts";
@@ -48,28 +49,66 @@ export interface SubagentToolOptions {
   redactor?: CredentialRedactor;
 }
 
-/** 从子流提取最终文本答案与用量统计（同一时刻、同一投影——都来自子 trace 落盘事件） */
-function summarizeSubLog(events: readonly EventEnvelope[]): { text: string; modelCalls: number; inputTokens: number; outputTokens: number } {
-  let text = "";
-  let modelCalls = 0;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  for (const event of events) {
-    if (event.type !== "assistant/message") continue;
-    modelCalls += 1;
-    const data = event.data as AssistantMessageData;
-    inputTokens += data.usage.inputTokens;
-    outputTokens += data.usage.outputTokens;
-    // 持续刷新为最后一条：摘要 = 子 agent 的最终答案
-    const content = data.message.content;
-    const blocks = typeof content === "string" ? [{ type: "text", text: content } as TextBlock] : content;
-    text = blocks
-      .filter((block): block is TextBlock => block.type === "text")
-      .map((block) => block.text)
-      .join("\n")
-      .trim();
+/** 按统一交付分类结果构造回喂给父层的 ToolOutput（诊断头前置，保证压缩前 400 字符可见） */
+function buildParentOutput(
+  reason: TurnEndReason,
+  outcome: SubagentSummary,
+  summary: string,
+  safeErrorDetail?: string,
+): ToolOutput {
+  if (outcome.delivery === "complete") {
+    return { content: summary };
   }
-  return { text, modelCalls, inputTokens, outputTokens };
+  if (outcome.delivery === "partial") {
+    const stop = outcome.terminalStopReason ?? "max_tokens";
+    return {
+      content:
+        `[SUBAGENT_PARTIAL stop_reason=${stop}]\n` +
+        `The subagent reached the output limit (${outcome.modelCalls} model calls), so the report below is incomplete. ` +
+        `Do NOT blindly re-run the entire task — use the verified parts below, verify any side effects first, and only dispatch a narrower follow-up for what is missing.\n\n` +
+        summary,
+      isError: true,
+    };
+  }
+  if (outcome.delivery === "empty") {
+    if (outcome.terminalStopReason === "max_tokens") {
+      return {
+        content:
+          `[SUBAGENT_EMPTY stop_reason=max_tokens]\n` +
+          `The subagent reached the output limit before producing a text report (${outcome.modelCalls} model calls). ` +
+          `Verify any side effects that may already have occurred before dispatching a narrower follow-up task.`,
+        isError: true,
+      };
+    }
+    const stop = outcome.terminalStopReason ?? "end_turn";
+    return {
+      content:
+        `[SUBAGENT_EMPTY stop_reason=${stop}]\n` +
+        `The subagent stopped normally without a text answer (${outcome.modelCalls} model calls). ` +
+        `Re-dispatch with a task that asks for an explicit final report.`,
+      isError: true,
+    };
+  }
+  if (outcome.terminalStopReason === "tool_use") {
+    return {
+      content:
+        `[SUBAGENT_FAILED stop_reason=tool_use]\n` +
+        `The subagent stopped with stop_reason=tool_use without emitting a valid tool_use block (${outcome.modelCalls} model calls). ` +
+        `Verify any prior side effects and dispatch a narrower follow-up task if needed.`,
+      isError: true,
+    };
+  }
+  const detail = safeErrorDetail !== undefined && safeErrorDetail.length > 0 ? ` Detail: ${safeErrorDetail}` : "";
+  const guidance =
+    reason === "max-iterations"
+      ? "Split or narrow the task before dispatching a follow-up."
+      : "Verify any side effects that may already have occurred before dispatching a follow-up.";
+  return {
+    content:
+      `[SUBAGENT_FAILED reason=${reason}]\n` +
+      `The subagent ended with reason "${reason}" without a final report (${outcome.modelCalls} model calls).${detail} ${guidance}`,
+    isError: true,
+  };
 }
 
 export class SubagentTool implements Tool {
@@ -110,6 +149,7 @@ The task prompt must be self-contained: the subagent does NOT see the current co
     }
 
     const { cwd, provider, gate, tools, redactor } = this.options;
+    const callId = ctx?.callId;
     const subId = `${this.options.sessionId}-sub${++this.dispatchCount}-${randomBytes(2).toString("hex")}`;
     const subTracePath = join(cwd, "traces", `${subId}.jsonl`);
     const subLog = new EventLog(subTracePath, ...(redactor !== undefined ? [{ redactor }] : []));
@@ -125,6 +165,7 @@ The task prompt must be self-contained: the subagent does NOT see the current co
       ...(redactor !== undefined ? { credentialProtection: { version: CREDENTIAL_PROTECTION_VERSION } } : {}),
     });
     this.options.mainLog.append("subagent/started", {
+      ...(callId !== undefined ? { callId } : {}),
       prompt: task,
       subTracePath,
       model: provider.model,
@@ -139,7 +180,7 @@ The task prompt must be self-contained: the subagent does NOT see the current co
       ...(redactor !== undefined ? { redactor } : {}),
     });
 
-    const projectEndStats = (stats: ReturnType<typeof summarizeSubLog>) => ({
+    const projectEndStats = (stats: SubagentSummary) => ({
       modelCalls: stats.modelCalls,
       inputTokens: stats.inputTokens,
       outputTokens: stats.outputTokens,
@@ -162,30 +203,42 @@ The task prompt must be self-contained: the subagent does NOT see the current co
       );
     } catch (err) {
       // 程序缺陷炸穿（runTurn 已兜 provider/context 错误，这里只剩装配缺陷）：
-      // 调度终点事件仍要入流，主流的观测不缺角；仅显式投影统计字段，不夹带未截断正文
-      const stats = summarizeSubLog(subLog.persisted());
-      this.options.mainLog.append("subagent/end", { reason: "error", ...projectEndStats(stats) });
+      // 调度终点事件仍要入流，主流的观测不缺角；仅显式投影统计与枚举字段，不夹带正文或原始异常
+      const stats = summarizeSubagentLog(subLog.persisted(), "error");
+      this.options.mainLog.append("subagent/end", {
+        ...(callId !== undefined ? { callId } : {}),
+        reason: "error",
+        delivery: "failed",
+        ...projectEndStats(stats),
+      });
       throw err;
     }
 
-    const stats = summarizeSubLog(subLog.persisted());
-    this.options.mainLog.append("subagent/end", { reason, ...projectEndStats(stats) });
+    // ADR-0011：单次分类同时驱动 subagent/end 与父层 ToolOutput；
     // ADR-0010：在 16k 摘要截断前先脱敏，避免切点残留半截凭证
-    const safeText = redactor ? redactor.redactText(stats.text) : stats.text;
-    const summary = truncateMiddle(
-      safeText,
-      MAX_SUMMARY_CHARS,
-      "summary",
-      "Dispatch a narrower follow-up task asking for the specifics you need.",
-    );
+    const outcome = summarizeSubagentLog(subLog.persisted(), reason);
+    const safeText = redactor ? redactor.redactText(outcome.text) : outcome.text;
+    const hasTextDelivery = outcome.delivery === "complete" || outcome.delivery === "partial";
+    const summaryTruncated = hasTextDelivery && safeText.length > MAX_SUMMARY_CHARS;
+    const summary = hasTextDelivery
+      ? truncateMiddle(
+          safeText,
+          MAX_SUMMARY_CHARS,
+          "summary",
+          "Dispatch a narrower follow-up task asking for the specifics you need.",
+        )
+      : "";
 
-    if (reason === "completed") {
-      if (stats.text.length === 0) {
-        return { content: `The subagent finished without a text answer (${stats.modelCalls} model calls). Re-dispatch with a task that asks for an explicit report.`, isError: true };
-      }
-      return { content: summary };
-    }
-    const partial = stats.text.length > 0 ? `\n\nPartial findings from the subagent:\n${summary}` : "";
-    return { content: `The subagent ended with reason "${reason}" (${stats.modelCalls} model calls).${partial}`, isError: true };
+    this.options.mainLog.append("subagent/end", {
+      ...(callId !== undefined ? { callId } : {}),
+      reason,
+      ...(outcome.terminalStopReason !== undefined ? { terminalStopReason: outcome.terminalStopReason } : {}),
+      delivery: outcome.delivery,
+      ...(hasTextDelivery ? { summaryTruncated } : {}),
+      ...projectEndStats(outcome),
+    });
+
+    const safeErrorDetail = outcome.terminalError?.summary;
+    return buildParentOutput(reason, outcome, summary, safeErrorDetail);
   }
 }
