@@ -23,6 +23,7 @@ import { ModeGate } from "./permissions/mode-gate.ts";
 import { SeatbeltSandbox, checkSeatbeltAvailable, type SandboxWrapper } from "./permissions/seatbelt.ts";
 import { CliRenderer } from "./render/cli.ts";
 import type { Renderer } from "./render/types.ts";
+import { summarizeResumeDeliveryIssues } from "./render/view-model.ts";
 import { LineFrontend } from "./frontend/line.ts";
 import { TuiFrontend } from "./frontend/tui.ts";
 import { buildSystemPrompt } from "./prompt.ts";
@@ -378,8 +379,11 @@ async function main(): Promise<void> {
     log = new EventLog(traceFile, { load: true, redactor });
     const outcome = resumeSession(log, { reason: "resume", redactor });
     systemPrompt = redactor.redactText(outcome.systemPrompt);
-    resumeBanner = `已恢复会话 ${outcome.originalSessionId} · 加载 ${outcome.eventsLoaded} 事件` +
-      (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "");
+    const deliveryIssues = summarizeResumeDeliveryIssues(log.persisted());
+    resumeBanner =
+      `已恢复会话 ${outcome.originalSessionId} · 加载 ${outcome.eventsLoaded} 事件` +
+      (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "") +
+      (deliveryIssues.length > 0 ? `\n${deliveryIssues.join("\n")}` : "");
   } else if (args.forkFile) {
     // 同上：先校验源 trace 的原 cwd 与切点前缀凭证，再创建目标文件（失败不留半成品）。
     // 显式 --trace 的相对路径必须在 chdir **之前**按启动目录解析——
@@ -419,7 +423,12 @@ async function main(): Promise<void> {
       redactor,
     });
     systemPrompt = redactor.redactText(outcome.systemPrompt);
-    resumeBanner = `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件）`;
+    const deliveryIssues = summarizeResumeDeliveryIssues(log.persisted());
+    resumeBanner =
+      `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件` +
+      (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "") +
+      `）` +
+      (deliveryIssues.length > 0 ? `\n${deliveryIssues.join("\n")}` : "");
   } else {
     traceFile = args.traceFile
       ? resolve(args.traceFile)
