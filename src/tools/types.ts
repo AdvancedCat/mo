@@ -11,6 +11,8 @@
 
 export interface ToolInvokeContext {
   signal?: AbortSignal;
+  /** 当前工具调用的唯一 ID（对应 assistant tool_use.id；ADR-0011 透传供跨事件关联） */
+  callId?: string;
 }
 
 export interface ToolOutput {
