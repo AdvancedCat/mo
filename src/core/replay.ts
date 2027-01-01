@@ -354,9 +354,9 @@ function verifySubagentDelivery(
       continue;
     }
 
+    const anchorSeq = end?.seq ?? started?.seq ?? 0;
     if (rawResults.length === 0) {
       // 仅允许真正处于流尾部的未闭合中断窗口；一旦出现回合结束、后续工具执行、模型调用或恢复事件即视为窗口已关闭
-      const anchorSeq = end?.seq ?? started?.seq ?? 0;
       const windowClosed = events.some((e) => e.seq > anchorSeq && windowClosingTypes.has(e.type));
       if (windowClosed) {
         issues.push(`${callId} 在执行窗口关闭后仍缺失 tool/result`);
@@ -374,6 +374,13 @@ function verifySubagentDelivery(
     }
     if (end !== undefined && end.seq >= resEntry.seq) {
       issues.push(`${callId} 事件顺序异常（subagent/end.seq=${end.seq} >= tool/result.seq=${resEntry.seq}）`);
+    }
+    // 即使随后经 resume/fork 合成了 unknown 结果，若调度终点与首条结果之间已出现窗口关闭事件（如 turn/end），仍属异常坏流
+    const closedBeforeResult = events.some(
+      (e) => e.seq > anchorSeq && e.seq < resEntry.seq && windowClosingTypes.has(e.type),
+    );
+    if (closedBeforeResult) {
+      issues.push(`${callId} 在窗口关闭后才出现 tool/result（seq=${resEntry.seq}）`);
     }
 
     if (res.origin === "unknown" || res.origin === "cancelled") continue;

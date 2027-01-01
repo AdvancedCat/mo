@@ -756,8 +756,11 @@ describe("Issue #6 / ADR-0011 子任务终止原因与实际交付契约", () =>
       closedLog.append("subagent/end", { callId: "P1", reason: "completed", terminalStopReason: "end_turn", delivery: "complete", modelCalls: 1, inputTokens: 1, outputTokens: 1 });
       closedLog.append("turn/end", { reason: "aborted" });
       expect(replayTrace(closedPath).ok).toBe(false);
+      // 即使对该坏流执行 resumeSession 补出 origin=unknown，窗口关闭在前，replay 仍必须拒绝
+      resumeSession(closedLog, { reason: "resume" });
+      expect(replayTrace(closedPath).ok).toBe(false);
 
-      // 2b. 真正处于流尾部的 kill -9 开放窗口（无 turn/end、无后续事件）仍然允许通过
+      // 2b. 真正处于流尾部的 kill -9 开放窗口（无 turn/end、无后续事件），恢复前及恢复合成 unknown 后均合法通过
       const tailCrashPath = join(dir, "tail-crash.jsonl");
       const tailCrashLog = new EventLog(tailCrashPath);
       tailCrashLog.append("session/start", { sessionId: "s-tc", provider: "m", model: "m", cwd: dir, mode: "repl", systemPrompt: "sys" });
@@ -771,6 +774,8 @@ describe("Issue #6 / ADR-0011 子任务终止原因与实际交付契约", () =>
       tailCrashLog.append("tool/started", { callId: "P1", toolName: "agent", input: { task: "t" } });
       tailCrashLog.append("subagent/started", { callId: "P1", prompt: "t", subTracePath: "/tmp/s.jsonl", model: "m", tools: [] });
       tailCrashLog.append("subagent/end", { callId: "P1", reason: "completed", terminalStopReason: "end_turn", delivery: "complete", modelCalls: 1, inputTokens: 1, outputTokens: 1 });
+      expect(replayTrace(tailCrashPath).ok).toBe(true);
+      resumeSession(tailCrashLog, { reason: "resume" });
       expect(replayTrace(tailCrashPath).ok).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
