@@ -271,7 +271,8 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
         view.isError = d.isError;
         view.durationMs = d.durationMs;
         view.origin = d.origin;
-        const subEnd = subagentEndsByCallId.get(d.callId);
+        // 仅在目标工具确为 agent 时关联子任务交付元数据，防止异常日志把子任务状态误挂到 bash 等工具上
+        const subEnd = d.toolName === "agent" ? subagentEndsByCallId.get(d.callId) : undefined;
         if (subEnd !== undefined) {
           if (subEnd.delivery !== undefined) view.delivery = subEnd.delivery;
           if (subEnd.terminalStopReason !== undefined) view.terminalStopReason = subEnd.terminalStopReason;
@@ -328,7 +329,7 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
         if (d.callId !== undefined) {
           subagentEndsByCallId.set(d.callId, d);
           const call = toolCalls.get(d.callId);
-          if (call !== undefined) {
+          if (call !== undefined && (call.toolName === "agent" || call.toolName === "unknown")) {
             if (d.delivery !== undefined) call.delivery = d.delivery;
             if (d.terminalStopReason !== undefined) call.terminalStopReason = d.terminalStopReason;
             if (d.summaryTruncated !== undefined) call.summaryTruncated = d.summaryTruncated;
@@ -375,29 +376,59 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
 }
 
 /**
- * 提取恢复会话时值得在行式横幅提示的最近交付异常（ADR-0011）：
- * 行式模式恢复不重放历史输出，因此在启动横幅补充最近一次异常子任务或截断回合的原因与下一步。
+ * 提取恢复会话时值得在行式横幅提示的最近一轮交付异常（ADR-0011）：
+ * - 按最后一条真实 user/message 界定最近一轮，收集该轮内所有异常或结果未知的子任务调用（不因末个调用成功而遮蔽前置异常）；
+ * - 严格遵守 origin="unknown" 高于 subagent/end.delivery 的优先级，结果未知时优先提示核查副作用，不给盲目重派建议。
  */
 export function summarizeResumeDeliveryIssues(events: readonly EventEnvelope[]): string[] {
   const vm = buildViewModel(events);
   const lines: string[] = [];
 
-  for (let i = vm.entries.length - 1; i >= 0; i--) {
-    const entry = vm.entries[i]!;
-    if (entry.kind === "subagent-end") {
-      if (entry.data.delivery !== undefined && entry.data.delivery !== "complete") {
-        const info = describeSubagentDelivery(entry.data);
-        if (info !== null) {
-          const step = info.nextStep !== undefined ? `（${info.nextStep}）` : "";
-          lines.push(`最近子任务异常：${info.icon} ${info.label}${step}`);
-        }
-      }
+  let lastUserSeq = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i]!.type === "user/message") {
+      lastUserSeq = events[i]!.seq;
       break;
+    }
+  }
+
+  const toolCallById = new Map(vm.toolCalls.map((call) => [call.callId, call]));
+  const reportedCallIds = new Set<string>();
+
+  for (const entry of vm.entries) {
+    if (entry.seq <= lastUserSeq) continue;
+
+    if (entry.kind === "subagent-end") {
+      const callId = entry.data.callId;
+      const call = callId !== undefined ? toolCallById.get(callId) : undefined;
+      const idTag = callId !== undefined ? `[${callId}] ` : "";
+      const info = describeSubagentDelivery(entry.data);
+
+      if (call !== undefined && (call.origin === "unknown" || call.status === "unknown")) {
+        const subNote = info !== null ? `；子任务终态：${info.label}` : "";
+        lines.push(`最近子任务结果未知：${idTag}? 父层尚未收到工具结果（请先核查已执行副作用，勿盲目重派${subNote}）`);
+        if (callId !== undefined) reportedCallIds.add(callId);
+        continue;
+      }
+      if (entry.data.delivery !== undefined && entry.data.delivery !== "complete" && info !== null) {
+        const step = info.nextStep !== undefined ? `（${info.nextStep}）` : "";
+        lines.push(`最近子任务异常：${idTag}${info.icon} ${info.label}${step}`);
+        if (callId !== undefined) reportedCallIds.add(callId);
+      }
+    } else if (
+      entry.kind === "tool-result" &&
+      entry.view.toolName === "agent" &&
+      (entry.view.origin === "unknown" || entry.view.status === "unknown") &&
+      !reportedCallIds.has(entry.view.callId)
+    ) {
+      lines.push(`最近子任务结果未知：[${entry.view.callId}] ? 父层尚未收到工具结果（请先核查已执行副作用，勿盲目重派）`);
+      reportedCallIds.add(entry.view.callId);
     }
   }
 
   for (let i = vm.entries.length - 1; i >= 0; i--) {
     const entry = vm.entries[i]!;
+    if (entry.seq <= lastUserSeq) break;
     if (entry.kind === "turn-end") {
       if (entry.notice !== undefined) lines.push(entry.notice.text);
       break;

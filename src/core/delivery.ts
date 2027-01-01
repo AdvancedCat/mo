@@ -23,11 +23,18 @@ export interface TerminalClassification {
   text: string;
 }
 
+export interface TerminalErrorInfo {
+  stage: string;
+  /** 受控安全摘要（仅含阶段、状态码或错误类别，不转发上游原始响应体） */
+  summary: string;
+}
+
 export interface SubagentSummary extends TerminalClassification {
   modelCalls: number;
   inputTokens: number;
   outputTokens: number;
-  lastErrorMessage?: string;
+  /** 仅在 reason === "error" 且存在终态 provider/context 错误时有值 */
+  terminalError?: TerminalErrorInfo;
 }
 
 export interface SubagentDisplayInfo {
@@ -85,6 +92,18 @@ export function classifyTerminalAssistant(
     : { delivery: "empty", terminalStopReason: stopReason, text: "" };
 }
 
+/** 将终态 agent/error 收敛为不含上游原始响应体的受控摘要，避免回显子工具输出或旧过程文本 */
+export function formatSafeTerminalError(stage: string, message: string): string {
+  const safeStage = stage === "provider" || stage === "context" ? stage : "runtime";
+  const retryHttp = message.match(/重试\s+\d+\s+次后仍失败.*?\bAPI\s+(\d{3})\b/);
+  if (retryHttp !== null) return `${safeStage} error (HTTP ${retryHttp[1]} after retries; see subagent trace)`;
+  const http = message.match(/\bAPI\s+(\d{3})\b/);
+  if (http !== null) return `${safeStage} error (HTTP ${http[1]}; see subagent trace)`;
+  if (message.includes("网络错误")) return `${safeStage} network error (see subagent trace)`;
+  if (/API 流错误|SSE|流中断|响应无 body/.test(message)) return `${safeStage} stream error (see subagent trace)`;
+  return `${safeStage} error (see subagent trace)`;
+}
+
 /** 汇总子流用量，并按统一判定表提取末条有效最终答案（同一时刻、同一投影） */
 export function summarizeSubagentLog(
   events: readonly EventEnvelope[],
@@ -94,7 +113,7 @@ export function summarizeSubagentLog(
   let inputTokens = 0;
   let outputTokens = 0;
   let lastAssistant: AssistantMessageData | undefined;
-  let lastErrorMessage: string | undefined;
+  let lastTerminalError: AgentErrorData | undefined;
 
   for (const event of events) {
     if (event.type === "assistant/message") {
@@ -103,21 +122,33 @@ export function summarizeSubagentLog(
       inputTokens += data.usage.inputTokens;
       outputTokens += data.usage.outputTokens;
       lastAssistant = data;
+      // 已产出后续有效响应，清空早先任何错误
+      lastTerminalError = undefined;
+    } else if (event.type === "tool/result") {
+      lastTerminalError = undefined;
     } else if (event.type === "agent/error") {
       const data = event.data as AgentErrorData;
-      if (typeof data.message === "string" && data.message.trim().length > 0) {
-        lastErrorMessage = data.message.trim();
+      // 仅采信真正会终止 runTurn 的终态错误阶段（排除可恢复的 compaction 错误）
+      if (data.stage === "provider" || data.stage === "context") {
+        lastTerminalError = data;
       }
     }
   }
 
   const classified = classifyTerminalAssistant(reason, lastAssistant);
+  const terminalError =
+    reason === "error" && lastTerminalError !== undefined
+      ? {
+          stage: lastTerminalError.stage,
+          summary: formatSafeTerminalError(lastTerminalError.stage, lastTerminalError.message),
+        }
+      : undefined;
   return {
     ...classified,
     modelCalls,
     inputTokens,
     outputTokens,
-    ...(lastErrorMessage !== undefined ? { lastErrorMessage } : {}),
+    ...(terminalError !== undefined ? { terminalError } : {}),
   };
 }
 

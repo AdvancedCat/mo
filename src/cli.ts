@@ -425,7 +425,9 @@ async function main(): Promise<void> {
     systemPrompt = redactor.redactText(outcome.systemPrompt);
     const deliveryIssues = summarizeResumeDeliveryIssues(log.persisted());
     resumeBanner =
-      `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件）` +
+      `已分叉新会话（源 ${source} · 拷贝 ${copied} 事件` +
+      (outcome.unknownResults.length > 0 ? ` · 合成 ${outcome.unknownResults.length} 条未知结果` : "") +
+      `）` +
       (deliveryIssues.length > 0 ? `\n${deliveryIssues.join("\n")}` : "");
   } else {
     traceFile = args.traceFile

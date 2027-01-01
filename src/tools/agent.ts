@@ -238,10 +238,7 @@ The task prompt must be self-contained: the subagent does NOT see the current co
       ...projectEndStats(outcome),
     });
 
-    const safeErrorDetail =
-      outcome.lastErrorMessage !== undefined
-        ? (redactor ? redactor.redactText(outcome.lastErrorMessage) : outcome.lastErrorMessage).slice(0, 300)
-        : undefined;
+    const safeErrorDetail = outcome.terminalError?.summary;
     return buildParentOutput(reason, outcome, summary, safeErrorDetail);
   }
 }

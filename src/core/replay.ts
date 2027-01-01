@@ -267,15 +267,16 @@ export function replayTrace(filePath: string): ReplayReport {
   };
 }
 
-/** 校对新式 subagent/started + subagent/end 与原始 tool/result 的关联与恰好一次交付契约（全量原始事件口径，兼容压缩） */
+/** 校对新式 subagent/started + subagent/end 与原始 tool/result 的关联、顺序与恰好一次交付契约（全量原始事件口径，兼容压缩） */
 function verifySubagentDelivery(
   events: readonly EventEnvelope[],
   check: (name: string, ok: boolean, detail?: string | undefined) => void,
 ): void {
-  const rawToolUseIds = new Set<string>();
-  const resultsByCallId = new Map<string, ToolResultData[]>();
-  const startedCallIds = new Set<string>();
+  const rawToolUses = new Map<string, { name: string; seq: number }>();
+  const resultsByCallId = new Map<string, Array<{ seq: number; data: ToolResultData }>>();
+  const startedByCallId = new Map<string, { seq: number; data: SubagentStartedData }>();
   const endByCallId = new Map<string, { seq: number; data: SubagentEndData }>();
+  const duplicateStartedIds: string[] = [];
   const duplicateEndIds: string[] = [];
 
   for (const e of events) {
@@ -283,17 +284,20 @@ function verifySubagentDelivery(
       const content = (e.data as AssistantMessageData).message.content;
       if (Array.isArray(content)) {
         for (const block of content) {
-          if (block.type === "tool_use") rawToolUseIds.add(block.id);
+          if (block.type === "tool_use") rawToolUses.set(block.id, { name: block.name, seq: e.seq });
         }
       }
     } else if (e.type === "tool/result") {
       const d = e.data as ToolResultData;
       const list = resultsByCallId.get(d.callId) ?? [];
-      list.push(d);
+      list.push({ seq: e.seq, data: d });
       resultsByCallId.set(d.callId, list);
     } else if (e.type === "subagent/started") {
       const d = e.data as SubagentStartedData;
-      if (d.callId !== undefined) startedCallIds.add(d.callId);
+      if (d.callId !== undefined) {
+        if (startedByCallId.has(d.callId)) duplicateStartedIds.push(d.callId);
+        startedByCallId.set(d.callId, { seq: e.seq, data: d });
+      }
     } else if (e.type === "subagent/end") {
       const d = e.data as SubagentEndData;
       if (d.callId !== undefined) {
@@ -303,38 +307,86 @@ function verifySubagentDelivery(
     }
   }
 
-  const trackedCallIds = new Set([...startedCallIds, ...endByCallId.keys()]);
+  const trackedCallIds = new Set([...startedByCallId.keys(), ...endByCallId.keys()]);
   if (trackedCallIds.size === 0) return;
 
   const issues: string[] = [];
+  if (duplicateStartedIds.length > 0) {
+    issues.push(`重复 subagent/started：${duplicateStartedIds.join(", ")}`);
+  }
   if (duplicateEndIds.length > 0) {
     issues.push(`重复 subagent/end：${duplicateEndIds.join(", ")}`);
   }
 
+  const windowClosingTypes = new Set([
+    "assistant/message",
+    "turn/end",
+    "tool/started",
+    "tool/result",
+    "session/resume",
+    "session/fork",
+  ]);
+
   for (const callId of trackedCallIds) {
-    if (!rawToolUseIds.has(callId)) {
+    const toolUse = rawToolUses.get(callId);
+    if (toolUse === undefined) {
       issues.push(`${callId} 未对应任何 assistant tool_use`);
+    } else if (toolUse.name !== "agent") {
+      issues.push(`${callId} 对应工具为 ${toolUse.name} 而非 agent`);
     }
+
+    const started = startedByCallId.get(callId);
+    const end = endByCallId.get(callId);
     const rawResults = resultsByCallId.get(callId) ?? [];
+
+    if (end !== undefined && started === undefined) {
+      issues.push(`${callId} 存在 subagent/end 但缺失 subagent/started`);
+    }
+    if (toolUse !== undefined && started !== undefined && toolUse.seq >= started.seq) {
+      issues.push(`${callId} 事件顺序异常（tool_use.seq=${toolUse.seq} >= subagent/started.seq=${started.seq}）`);
+    }
+    if (started !== undefined && end !== undefined && started.seq >= end.seq) {
+      issues.push(`${callId} 事件顺序异常（subagent/started.seq=${started.seq} >= subagent/end.seq=${end.seq}）`);
+    }
+
     if (rawResults.length > 1) {
       issues.push(`${callId} 存在 ${rawResults.length} 条重复 tool/result`);
       continue;
     }
-    const end = endByCallId.get(callId);
-    if (end === undefined || end.data.delivery === undefined) continue;
+
     if (rawResults.length === 0) {
-      // 允许尾部真实中断留下的开放窗口；若其后已有新的 assistant/message 却仍无 tool/result 则属异常
-      const hasLaterAssistant = events.some((e) => e.seq > end.seq && e.type === "assistant/message");
-      if (hasLaterAssistant) {
-        issues.push(`${callId} 已落 subagent/end 且继续调用模型，但缺失 tool/result`);
+      // 仅允许真正处于流尾部的未闭合中断窗口；一旦出现回合结束、后续工具执行、模型调用或恢复事件即视为窗口已关闭
+      const anchorSeq = end?.seq ?? started?.seq ?? 0;
+      const windowClosed = events.some((e) => e.seq > anchorSeq && windowClosingTypes.has(e.type));
+      if (windowClosed) {
+        issues.push(`${callId} 在执行窗口关闭后仍缺失 tool/result`);
       }
       continue;
     }
-    const res = rawResults[0]!;
+
+    const resEntry = rawResults[0]!;
+    const res = resEntry.data;
+    if (res.toolName !== "agent") {
+      issues.push(`${callId} 的 tool/result.toolName 为 ${res.toolName} 而非 agent`);
+    }
+    if (started !== undefined && started.seq >= resEntry.seq) {
+      issues.push(`${callId} 事件顺序异常（subagent/started.seq=${started.seq} >= tool/result.seq=${resEntry.seq}）`);
+    }
+    if (end !== undefined && end.seq >= resEntry.seq) {
+      issues.push(`${callId} 事件顺序异常（subagent/end.seq=${end.seq} >= tool/result.seq=${resEntry.seq}）`);
+    }
+
     if (res.origin === "unknown" || res.origin === "cancelled") continue;
-    const expectedError = end.data.delivery !== "complete";
-    if (res.isError !== expectedError) {
-      issues.push(`${callId} 交付状态 delivery=${end.data.delivery} 与 tool/result.isError=${String(res.isError)} 不一致`);
+
+    if (started !== undefined && end === undefined) {
+      issues.push(`${callId} 已有真实执行结果但缺失 subagent/end`);
+      continue;
+    }
+    if (end !== undefined && end.data.delivery !== undefined) {
+      const expectedError = end.data.delivery !== "complete";
+      if (res.isError !== expectedError) {
+        issues.push(`${callId} 交付状态 delivery=${end.data.delivery} 与 tool/result.isError=${String(res.isError)} 不一致`);
+      }
     }
   }
 

@@ -296,6 +296,7 @@ describe("Issue #6 / ADR-0011 子任务终止原因与实际交付契约", () =>
       expect(dataOf(result).isError).toBe(true);
       const content = String(dataOf(result).content);
       expect(content).toMatch(/^\[SUBAGENT_PARTIAL stop_reason=max_tokens\]/);
+      expect(content).toContain("Do NOT blindly re-run");
       expect(content).toContain("PARTIAL_FINDING: checked module A, continuing...");
       expect(content).not.toContain("PROCESS_NARRATION_1");
       expect(replayTrace(run.mainTrace).ok).toBe(true);
@@ -582,23 +583,254 @@ describe("Issue #6 / ADR-0011 子任务终止原因与实际交付契约", () =>
     expect(overlay.render(100).join("\n")).toContain("⚠");
   });
 
-  it("凭证安全与脱敏边界：截断部分正文中的已知凭证在 16k 裁剪前脱敏，且 subagent/end 不含正文", async () => {
-    const fakeSecret = "FAKE_A2_SECRET_9988776655";
+  it("主会话单独截断展示（无子任务干扰）：CLI 与 TUI 均独立输出主回合截断提示", () => {
+    const events: EventEnvelope[] = [
+      {
+        type: "session/start",
+        seq: 1,
+        time: "2027-01-01T00:00:01Z",
+        data: { sessionId: "s-main-only", provider: "mock", model: "mock-1", cwd: "/tmp", mode: "repl", systemPrompt: "sys" },
+      },
+      { type: "user/message", seq: 2, time: "2027-01-01T00:00:02Z", data: { message: { role: "user", content: "write long doc" } } },
+      {
+        type: "assistant/message",
+        seq: 3,
+        time: "2027-01-01T00:00:03Z",
+        data: {
+          message: { role: "assistant", content: [{ type: "text", text: "main partial only" }] },
+          usage: { inputTokens: 100, outputTokens: 8192 },
+          stopReason: "max_tokens",
+          sourceEventSeqs: [],
+        },
+      },
+      { type: "turn/end", seq: 4, time: "2027-01-01T00:00:04Z", data: { reason: "completed" } },
+    ];
+
+    const vm = buildViewModel(events);
+    const cliWrites: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(((chunk: string) => {
+      cliWrites.push(chunk);
+      return true;
+    }) as typeof process.stdout.write);
+    const cli = new CliRenderer(new EventEmitter() as unknown as Interface);
+    cli.render(vm);
+    expect(cliWrites.join("")).toContain("⚠ 本回合达到输出上限（max_tokens）");
+
+    const history = new HistoryStreamComponent();
+    for (const entry of vm.entries) history.appendEntry(entry);
+    expect(history.render(120).join("\n")).toContain("⚠ 本回合达到输出上限（max_tokens）");
+  });
+
+  it("凭证安全与脱敏边界：已知凭证跨越 8000 字符切点的超长 partial 正文，主子日志与父层下轮请求均无整段或半截残留", async () => {
+    const fakeSecret = "FAKE_A2_SECRET_SPLIT_9988776655";
+    const leftHalf = fakeSecret.slice(0, 12);
+    const rightHalf = fakeSecret.slice(12);
     const redactor = createCredentialRedactor({ explicitValues: [fakeSecret] });
+    // 构造精确跨越 16k truncateMiddle（头 8000 / 尾 8000）切点的超长正文
+    const longPartial = `${"X".repeat(7990)}${fakeSecret}${"Y".repeat(9000)}`;
     const run = await runParentChild(
-      [chunksText(`found secret=${fakeSecret} before truncation`, "max_tokens", 8192)],
+      [chunksText(longPartial, "max_tokens", 8192)],
       { redactor },
     );
     try {
       const mainJson = JSON.stringify(run.mainLog.persisted());
-      expect(mainJson).not.toContain(fakeSecret);
-      expect(mainJson).toContain("[REDACTED]");
+      const nextReqJson = JSON.stringify(run.parentProvider.calls[1]!.messages);
+      for (const payload of [mainJson, nextReqJson]) {
+        expect(payload).not.toContain(fakeSecret);
+        expect(payload).not.toContain(leftHalf);
+        expect(payload).not.toContain(rightHalf);
+        expect(payload).toContain("[REDACTED]");
+        expect(payload).toContain("summary truncated");
+      }
       const ended = run.mainLog.persisted().find((e) => e.type === "subagent/end");
-      expect(dataOf(ended).delivery).toBe("partial");
-      expect(JSON.stringify(ended)).not.toContain("found secret=");
+      expect(dataOf(ended)).toMatchObject({ delivery: "partial", summaryTruncated: true });
+      expect(JSON.stringify(ended)).not.toContain("XXXX");
     } finally {
       run.cleanup();
     }
+  });
+
+  it("审查回归 #3：provider 错误体回显子工具输出时不透传父上下文，且陈旧压缩错误不串入后续取消/超迭代", async () => {
+    // 3a: provider 错误体回显 SUB_TOOL_OUT_1
+    const echoRun = await runParentChild([
+      chunksTool("C1", "probe", { step: "1" }, "NARRATION_ECHO"),
+      () => {
+        throw new Error("API 400: invalid tool_result: SUB_TOOL_OUT_1");
+      },
+    ]);
+    try {
+      const result = echoRun.mainLog.persisted().find((e) => e.type === "tool/result" && dataOf(e).callId === "P1");
+      const content = String(dataOf(result).content);
+      expect(content).toMatch(/^\[SUBAGENT_FAILED reason=error\]/);
+      expect(content).toContain("HTTP 400");
+      expect(content).not.toContain("SUB_TOOL_OUT_1");
+      expect(content).not.toContain("invalid tool_result");
+      const nextReqJson = JSON.stringify(echoRun.parentProvider.calls[1]!.messages);
+      expect(nextReqJson).not.toContain("SUB_TOOL_OUT_1");
+    } finally {
+      echoRun.cleanup();
+    }
+
+    // 3b: 子流早先有可恢复的 compaction 错误，后续以 max-iterations 退出时不得夹带该陈旧错误
+    const { summarizeSubagentLog } = await import("../src/core/delivery.ts");
+    const subEvents: EventEnvelope[] = [
+      { type: "agent/error", seq: 1, time: "2027-01-01T00:00:01Z", data: { stage: "compaction", message: "STALE_COMPACTION_ERROR" } },
+      {
+        type: "assistant/message",
+        seq: 2,
+        time: "2027-01-01T00:00:02Z",
+        data: {
+          message: { role: "assistant", content: [{ type: "tool_use", id: "C1", name: "probe", input: {} }] },
+          usage: { inputTokens: 10, outputTokens: 10 },
+          stopReason: "tool_use",
+          sourceEventSeqs: [],
+        },
+      },
+    ];
+    const summaryAbort = summarizeSubagentLog(subEvents, "aborted");
+    expect(summaryAbort.terminalError).toBeUndefined();
+    const summaryErr = summarizeSubagentLog(subEvents, "error");
+    expect(summaryErr.terminalError).toBeUndefined();
+  });
+
+  it("审查回归 #1/#2：replay 拒绝子任务错配到 bash、重复 started、缺 started、以及窗口关闭后仍缺 tool/result", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mo-a2-replay-strict-"));
+    try {
+      // 1a. subagent/end 错配到 bash(B1)，同时 ViewModel 不得把子任务元数据挂到 bash 上
+      const misPath = join(dir, "mismatch.jsonl");
+      const misLog = new EventLog(misPath);
+      misLog.append("session/start", { sessionId: "s-mis", provider: "m", model: "m", cwd: dir, mode: "repl", systemPrompt: "sys" });
+      misLog.append("user/message", { message: { role: "user", content: "hi" } });
+      misLog.append("assistant/message", {
+        message: {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: "P1", name: "agent", input: { task: "t" } },
+            { type: "tool_use", id: "B1", name: "bash", input: { command: "ls" } },
+          ],
+        },
+        usage: { inputTokens: 1, outputTokens: 1 },
+        stopReason: "tool_use",
+        sourceEventSeqs: [],
+      });
+      misLog.append("tool/started", { callId: "P1", toolName: "agent", input: { task: "t" } });
+      misLog.append("subagent/started", { callId: "P1", prompt: "t", subTracePath: "/tmp/s.jsonl", model: "m", tools: [] });
+      misLog.append("tool/result", { callId: "P1", toolName: "agent", content: "ok", isError: false, durationMs: 1, origin: "executed" });
+      misLog.append("tool/started", { callId: "B1", toolName: "bash", input: { command: "ls" } });
+      misLog.append("subagent/end", { callId: "B1", reason: "completed", terminalStopReason: "end_turn", delivery: "complete", modelCalls: 1, inputTokens: 1, outputTokens: 1 });
+      misLog.append("tool/result", { callId: "B1", toolName: "bash", content: "ok", isError: false, durationMs: 1, origin: "executed" });
+      expect(replayTrace(misPath).ok).toBe(false);
+      const misVm = buildViewModel(misLog.persisted());
+      expect(misVm.toolCalls.find((c) => c.callId === "B1")?.delivery).toBeUndefined();
+
+      // 1b. 重复 subagent/started
+      const dupStartPath = join(dir, "dup-start.jsonl");
+      const dupStartLog = new EventLog(dupStartPath);
+      dupStartLog.append("session/start", { sessionId: "s-ds", provider: "m", model: "m", cwd: dir, mode: "repl", systemPrompt: "sys" });
+      dupStartLog.append("user/message", { message: { role: "user", content: "hi" } });
+      dupStartLog.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "tool_use", id: "P1", name: "agent", input: { task: "t" } }] },
+        usage: { inputTokens: 1, outputTokens: 1 },
+        stopReason: "tool_use",
+        sourceEventSeqs: [],
+      });
+      dupStartLog.append("subagent/started", { callId: "P1", prompt: "t", subTracePath: "/tmp/s1.jsonl", model: "m", tools: [] });
+      dupStartLog.append("subagent/started", { callId: "P1", prompt: "t", subTracePath: "/tmp/s2.jsonl", model: "m", tools: [] });
+      dupStartLog.append("subagent/end", { callId: "P1", reason: "completed", terminalStopReason: "end_turn", delivery: "complete", modelCalls: 1, inputTokens: 1, outputTokens: 1 });
+      dupStartLog.append("tool/result", { callId: "P1", toolName: "agent", content: "ok", isError: false, durationMs: 1, origin: "executed" });
+      expect(replayTrace(dupStartPath).ok).toBe(false);
+
+      // 2a. subagent/end 后已经落盘 turn/end 但缺失 tool/result → 窗口已关闭，replay 必须失败
+      const closedPath = join(dir, "closed-window.jsonl");
+      const closedLog = new EventLog(closedPath);
+      closedLog.append("session/start", { sessionId: "s-cw", provider: "m", model: "m", cwd: dir, mode: "repl", systemPrompt: "sys" });
+      closedLog.append("user/message", { message: { role: "user", content: "hi" } });
+      closedLog.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "tool_use", id: "P1", name: "agent", input: { task: "t" } }] },
+        usage: { inputTokens: 1, outputTokens: 1 },
+        stopReason: "tool_use",
+        sourceEventSeqs: [],
+      });
+      closedLog.append("tool/started", { callId: "P1", toolName: "agent", input: { task: "t" } });
+      closedLog.append("subagent/started", { callId: "P1", prompt: "t", subTracePath: "/tmp/s.jsonl", model: "m", tools: [] });
+      closedLog.append("subagent/end", { callId: "P1", reason: "completed", terminalStopReason: "end_turn", delivery: "complete", modelCalls: 1, inputTokens: 1, outputTokens: 1 });
+      closedLog.append("turn/end", { reason: "aborted" });
+      expect(replayTrace(closedPath).ok).toBe(false);
+
+      // 2b. 真正处于流尾部的 kill -9 开放窗口（无 turn/end、无后续事件）仍然允许通过
+      const tailCrashPath = join(dir, "tail-crash.jsonl");
+      const tailCrashLog = new EventLog(tailCrashPath);
+      tailCrashLog.append("session/start", { sessionId: "s-tc", provider: "m", model: "m", cwd: dir, mode: "repl", systemPrompt: "sys" });
+      tailCrashLog.append("user/message", { message: { role: "user", content: "hi" } });
+      tailCrashLog.append("assistant/message", {
+        message: { role: "assistant", content: [{ type: "tool_use", id: "P1", name: "agent", input: { task: "t" } }] },
+        usage: { inputTokens: 1, outputTokens: 1 },
+        stopReason: "tool_use",
+        sourceEventSeqs: [],
+      });
+      tailCrashLog.append("tool/started", { callId: "P1", toolName: "agent", input: { task: "t" } });
+      tailCrashLog.append("subagent/started", { callId: "P1", prompt: "t", subTracePath: "/tmp/s.jsonl", model: "m", tools: [] });
+      tailCrashLog.append("subagent/end", { callId: "P1", reason: "completed", terminalStopReason: "end_turn", delivery: "complete", modelCalls: 1, inputTokens: 1, outputTokens: 1 });
+      expect(replayTrace(tailCrashPath).ok).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("审查回归 #4/#5：fork 在 subagent/end 处优先提示 unknown 核查副作用；同轮先败后成不遮蔽前置异常", () => {
+    // 4. fork 在 subagent/end(delivery=empty, end_turn) 处 → 合成 origin=unknown，横幅不得给出重派建议
+    const forkLog = new EventLog(null);
+    forkLog.append("session/start", { sessionId: "s-fork", provider: "m", model: "m", cwd: "/tmp", mode: "repl", systemPrompt: "sys" });
+    forkLog.append("user/message", { message: { role: "user", content: "do work" } });
+    forkLog.append("assistant/message", {
+      message: { role: "assistant", content: [{ type: "tool_use", id: "P-unk", name: "agent", input: { task: "t" } }] },
+      usage: { inputTokens: 1, outputTokens: 1 },
+      stopReason: "tool_use",
+      sourceEventSeqs: [],
+    });
+    forkLog.append("tool/started", { callId: "P-unk", toolName: "agent", input: { task: "t" } });
+    forkLog.append("subagent/started", { callId: "P-unk", prompt: "t", subTracePath: "/tmp/s.jsonl", model: "m", tools: ["bash"] });
+    forkLog.append("subagent/end", { callId: "P-unk", reason: "completed", terminalStopReason: "end_turn", delivery: "empty", modelCalls: 2, inputTokens: 10, outputTokens: 10 });
+    const forkOutcome = resumeSession(forkLog, { reason: "fork" });
+    expect(forkOutcome.unknownResults).toEqual(["P-unk"]);
+    const forkBanner = summarizeResumeDeliveryIssues(forkLog.persisted()).join("\n");
+    expect(forkBanner).toContain("P-unk");
+    expect(forkBanner).toContain("结果未知");
+    expect(forkBanner).toContain("核查");
+    expect(forkBanner).not.toContain("可明确要求输出最终报告后重派");
+
+    // 5. 同轮先 P-empty 后 P-ok：最后一个 complete 不得遮蔽前面的异常
+    const orderEvents: EventEnvelope[] = [
+      { type: "session/start", seq: 1, time: "2027-01-01T00:00:01Z", data: { sessionId: "s-ord", provider: "m", model: "m", cwd: "/tmp", mode: "repl", systemPrompt: "sys" } },
+      { type: "user/message", seq: 2, time: "2027-01-01T00:00:02Z", data: { message: { role: "user", content: "two tasks" } } },
+      {
+        type: "assistant/message",
+        seq: 3,
+        time: "2027-01-01T00:00:03Z",
+        data: {
+          message: {
+            role: "assistant",
+            content: [
+              { type: "tool_use", id: "P-empty", name: "agent", input: { task: "t1" } },
+              { type: "tool_use", id: "P-ok", name: "agent", input: { task: "t2" } },
+            ],
+          },
+          usage: { inputTokens: 1, outputTokens: 1 },
+          stopReason: "tool_use",
+          sourceEventSeqs: [],
+        },
+      },
+      { type: "tool/started", seq: 4, time: "2027-01-01T00:00:04Z", data: { callId: "P-empty", toolName: "agent", input: { task: "t1" } } },
+      { type: "subagent/end", seq: 5, time: "2027-01-01T00:00:05Z", data: { callId: "P-empty", reason: "completed", terminalStopReason: "max_tokens", delivery: "empty", modelCalls: 2, inputTokens: 10, outputTokens: 8192 } },
+      { type: "tool/result", seq: 6, time: "2027-01-01T00:00:06Z", data: { callId: "P-empty", toolName: "agent", content: "[SUBAGENT_EMPTY stop_reason=max_tokens]", isError: true, durationMs: 10, origin: "executed" } },
+      { type: "tool/started", seq: 7, time: "2027-01-01T00:00:07Z", data: { callId: "P-ok", toolName: "agent", input: { task: "t2" } } },
+      { type: "subagent/end", seq: 8, time: "2027-01-01T00:00:08Z", data: { callId: "P-ok", reason: "completed", terminalStopReason: "end_turn", delivery: "complete", modelCalls: 1, inputTokens: 10, outputTokens: 10 } },
+      { type: "tool/result", seq: 9, time: "2027-01-01T00:00:09Z", data: { callId: "P-ok", toolName: "agent", content: "ok", isError: false, durationMs: 10, origin: "executed" } },
+      { type: "assistant/message", seq: 10, time: "2027-01-01T00:00:10Z", data: { message: { role: "assistant", content: "done" }, usage: { inputTokens: 1, outputTokens: 1 }, stopReason: "end_turn", sourceEventSeqs: [] } },
+      { type: "turn/end", seq: 11, time: "2027-01-01T00:00:11Z", data: { reason: "completed" } },
+    ];
+    const orderLines = summarizeResumeDeliveryIssues(orderEvents);
+    expect(orderLines.some((l) => l.includes("P-empty") && l.includes("max_tokens"))).toBe(true);
   });
 
   it("replay 校验：拒绝同一 callId 重复 tool/result 与新式 delivery/isError 矛盾，兼容旧 v1 trace", () => {
