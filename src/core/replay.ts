@@ -17,7 +17,16 @@
  */
 import { readEventFileTolerant } from "./event-log.ts";
 import { deriveMessages } from "./derive.ts";
-import type { AssistantMessageData, CompactionEndData, ContentBlock, EventEnvelope, Message } from "./types.ts";
+import type {
+  AssistantMessageData,
+  CompactionEndData,
+  ContentBlock,
+  EventEnvelope,
+  Message,
+  SubagentEndData,
+  SubagentStartedData,
+  ToolResultData,
+} from "./types.ts";
 
 export interface ReplayCheck {
   name: string;
@@ -247,12 +256,152 @@ export function replayTrace(filePath: string): ReplayReport {
   }
   check("消息角色交替（无连续同角色）", alternating);
 
+  // ⑥ 新式子任务事件交付一致性（ADR-0011；旧 v1 trace 无 callId/delivery 自动跳过）
+  verifySubagentDelivery(events, check);
+
   return {
     file: filePath,
     ok: checks.every((c) => c.ok),
     checks,
     stats,
   };
+}
+
+/** 校对新式 subagent/started + subagent/end 与原始 tool/result 的关联、顺序与恰好一次交付契约（全量原始事件口径，兼容压缩） */
+function verifySubagentDelivery(
+  events: readonly EventEnvelope[],
+  check: (name: string, ok: boolean, detail?: string | undefined) => void,
+): void {
+  const rawToolUses = new Map<string, { name: string; seq: number }>();
+  const resultsByCallId = new Map<string, Array<{ seq: number; data: ToolResultData }>>();
+  const startedByCallId = new Map<string, { seq: number; data: SubagentStartedData }>();
+  const endByCallId = new Map<string, { seq: number; data: SubagentEndData }>();
+  const duplicateStartedIds: string[] = [];
+  const duplicateEndIds: string[] = [];
+
+  for (const e of events) {
+    if (e.type === "assistant/message") {
+      const content = (e.data as AssistantMessageData).message.content;
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block.type === "tool_use") rawToolUses.set(block.id, { name: block.name, seq: e.seq });
+        }
+      }
+    } else if (e.type === "tool/result") {
+      const d = e.data as ToolResultData;
+      const list = resultsByCallId.get(d.callId) ?? [];
+      list.push({ seq: e.seq, data: d });
+      resultsByCallId.set(d.callId, list);
+    } else if (e.type === "subagent/started") {
+      const d = e.data as SubagentStartedData;
+      if (d.callId !== undefined) {
+        if (startedByCallId.has(d.callId)) duplicateStartedIds.push(d.callId);
+        startedByCallId.set(d.callId, { seq: e.seq, data: d });
+      }
+    } else if (e.type === "subagent/end") {
+      const d = e.data as SubagentEndData;
+      if (d.callId !== undefined) {
+        if (endByCallId.has(d.callId)) duplicateEndIds.push(d.callId);
+        endByCallId.set(d.callId, { seq: e.seq, data: d });
+      }
+    }
+  }
+
+  const trackedCallIds = new Set([...startedByCallId.keys(), ...endByCallId.keys()]);
+  if (trackedCallIds.size === 0) return;
+
+  const issues: string[] = [];
+  if (duplicateStartedIds.length > 0) {
+    issues.push(`重复 subagent/started：${duplicateStartedIds.join(", ")}`);
+  }
+  if (duplicateEndIds.length > 0) {
+    issues.push(`重复 subagent/end：${duplicateEndIds.join(", ")}`);
+  }
+
+  const windowClosingTypes = new Set([
+    "assistant/message",
+    "turn/end",
+    "tool/started",
+    "tool/result",
+    "session/resume",
+    "session/fork",
+  ]);
+
+  for (const callId of trackedCallIds) {
+    const toolUse = rawToolUses.get(callId);
+    if (toolUse === undefined) {
+      issues.push(`${callId} 未对应任何 assistant tool_use`);
+    } else if (toolUse.name !== "agent") {
+      issues.push(`${callId} 对应工具为 ${toolUse.name} 而非 agent`);
+    }
+
+    const started = startedByCallId.get(callId);
+    const end = endByCallId.get(callId);
+    const rawResults = resultsByCallId.get(callId) ?? [];
+
+    if (end !== undefined && started === undefined) {
+      issues.push(`${callId} 存在 subagent/end 但缺失 subagent/started`);
+    }
+    if (toolUse !== undefined && started !== undefined && toolUse.seq >= started.seq) {
+      issues.push(`${callId} 事件顺序异常（tool_use.seq=${toolUse.seq} >= subagent/started.seq=${started.seq}）`);
+    }
+    if (started !== undefined && end !== undefined && started.seq >= end.seq) {
+      issues.push(`${callId} 事件顺序异常（subagent/started.seq=${started.seq} >= subagent/end.seq=${end.seq}）`);
+    }
+
+    if (rawResults.length > 1) {
+      issues.push(`${callId} 存在 ${rawResults.length} 条重复 tool/result`);
+      continue;
+    }
+
+    const anchorSeq = end?.seq ?? started?.seq ?? 0;
+    if (rawResults.length === 0) {
+      // 仅允许真正处于流尾部的未闭合中断窗口；一旦出现回合结束、后续工具执行、模型调用或恢复事件即视为窗口已关闭
+      const windowClosed = events.some((e) => e.seq > anchorSeq && windowClosingTypes.has(e.type));
+      if (windowClosed) {
+        issues.push(`${callId} 在执行窗口关闭后仍缺失 tool/result`);
+      }
+      continue;
+    }
+
+    const resEntry = rawResults[0]!;
+    const res = resEntry.data;
+    if (res.toolName !== "agent") {
+      issues.push(`${callId} 的 tool/result.toolName 为 ${res.toolName} 而非 agent`);
+    }
+    if (started !== undefined && started.seq >= resEntry.seq) {
+      issues.push(`${callId} 事件顺序异常（subagent/started.seq=${started.seq} >= tool/result.seq=${resEntry.seq}）`);
+    }
+    if (end !== undefined && end.seq >= resEntry.seq) {
+      issues.push(`${callId} 事件顺序异常（subagent/end.seq=${end.seq} >= tool/result.seq=${resEntry.seq}）`);
+    }
+    // 即使随后经 resume/fork 合成了 unknown 结果，若调度终点与首条结果之间已出现窗口关闭事件（如 turn/end），仍属异常坏流
+    const closedBeforeResult = events.some(
+      (e) => e.seq > anchorSeq && e.seq < resEntry.seq && windowClosingTypes.has(e.type),
+    );
+    if (closedBeforeResult) {
+      issues.push(`${callId} 在窗口关闭后才出现 tool/result（seq=${resEntry.seq}）`);
+    }
+
+    if (res.origin === "unknown" || res.origin === "cancelled") continue;
+
+    if (started !== undefined && end === undefined) {
+      issues.push(`${callId} 已有真实执行结果但缺失 subagent/end`);
+      continue;
+    }
+    if (end !== undefined && end.data.delivery !== undefined) {
+      const expectedError = end.data.delivery !== "complete";
+      if (res.isError !== expectedError) {
+        issues.push(`${callId} 交付状态 delivery=${end.data.delivery} 与 tool/result.isError=${String(res.isError)} 不一致`);
+      }
+    }
+  }
+
+  check(
+    "子任务交付契约一致性（ADR-0011）",
+    issues.length === 0,
+    issues.length === 0 ? `${trackedCallIds.size} 次子任务调用一致` : issues.join("；"),
+  );
 }
 
 /** 派生结果中最后一条 assistant 消息的下标（无则 -1）——恢复无损断言的锚点 */
