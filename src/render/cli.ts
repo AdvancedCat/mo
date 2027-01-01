@@ -9,14 +9,16 @@
  * 与 REPL 的接口共享 stdin，两边都处于回显模式，按键被回显两遍（"yy" bug）。
  */
 import type { Interface } from "node:readline/promises";
+import { describeSubagentDelivery } from "../core/delivery.ts";
 import type { ContentBlock, StreamChunk } from "../core/types.ts";
 import type { AskFn, PermissionCallInfo } from "../permissions/gate.ts";
 import type { Renderer } from "./types.ts";
-import type { ViewModel, ViewModelEntry } from "./view-model.ts";
+import type { ToolCallView, ViewModel, ViewModelEntry } from "./view-model.ts";
 
 const isTTY = process.stdout.isTTY === true;
 const DIM = isTTY ? "\x1b[2m" : "";
 const BOLD = isTTY ? "\x1b[1m" : "";
+const YELLOW = isTTY ? "\x1b[33m" : "";
 const RED = isTTY ? "\x1b[31m" : "";
 const RESET = isTTY ? "\x1b[0m" : "";
 
@@ -102,16 +104,32 @@ export class CliRenderer implements Renderer {
         this.finishChunkLine();
         process.stdout.write(`${DIM}◇ 子 agent 启动（工具：${entry.data.tools.join("/")} · trace: ${entry.data.subTracePath}）${RESET}\n`);
         break;
-      case "subagent-end":
+      case "subagent-end": {
         this.finishChunkLine();
-        process.stdout.write(
-          `${DIM}◇ 子 agent 结束（${entry.data.reason} · ${entry.data.modelCalls} 次调用 · ${entry.data.inputTokens + entry.data.outputTokens} tokens）${RESET}\n`,
-        );
+        const tokens = entry.data.inputTokens + entry.data.outputTokens;
+        const info = describeSubagentDelivery(entry.data);
+        if (info !== null) {
+          const color = info.icon === "⚠" ? YELLOW : info.icon === "✗" ? RED : DIM;
+          process.stdout.write(
+            `${color}◇ 子 agent 结束（${info.icon} ${info.label} · ${entry.data.modelCalls} 次调用 · ${tokens} tokens）${RESET}\n`,
+          );
+          if (info.nextStep !== undefined) {
+            process.stdout.write(`${DIM}  下一步：${info.nextStep}${RESET}\n`);
+          }
+        } else {
+          process.stdout.write(
+            `${DIM}◇ 子 agent 结束（${entry.data.reason} · ${entry.data.modelCalls} 次调用 · ${tokens} tokens）${RESET}\n`,
+          );
+        }
         break;
+      }
       case "turn-end":
         if (entry.data.reason !== "completed") {
           this.finishChunkLine();
           process.stdout.write(`${DIM}— turn 结束：${entry.data.reason}${RESET}\n`);
+        } else if (entry.notice !== undefined) {
+          this.finishChunkLine();
+          process.stdout.write(`${YELLOW}${entry.notice.text}${RESET}\n`);
         }
         break;
       case "agent-error":
@@ -153,9 +171,13 @@ export class CliRenderer implements Renderer {
     }
   }
 
-  private renderToolResult(result: { toolName: string; result?: string; isError?: boolean; durationMs?: number }): void {
+  private renderToolResult(result: ToolCallView): void {
     this.finishChunkLine();
-    const head = result.isError === true ? `${RED}✗` : `${DIM}✓`;
+    const head =
+      result.status === "partial" ? `${YELLOW}⚠`
+      : result.status === "unknown" ? `${YELLOW}?`
+      : result.isError === true ? `${RED}✗`
+      : `${DIM}✓`;
     const content = result.result ?? "";
     const lines = content.split("\n");
     const shown = lines.slice(0, RESULT_LINES).join("\n");

@@ -6,6 +6,7 @@
  * pi-tui 或 readline 的存在。瞬态 assistant/chunk 也参与派生，用于保住现有行式
  * 界面的流式输出；重放历史时没有 chunk，则由 assistant/message 提供完整消息。
  */
+import { describeMainTurnNotice, describeSubagentDelivery, type TurnNotice } from "../core/delivery.ts";
 import type {
   AgentErrorData,
   AssistantMessageData,
@@ -13,11 +14,13 @@ import type {
   CompactionStartData,
   ContentBlock,
   ContextInjectData,
+  DeliveryStatus,
   EventEnvelope,
   Message,
   PermissionDecisionData,
   PermissionRequestData,
   SessionStartData,
+  StopReason,
   StreamChunk,
   SubagentEndData,
   SubagentStartedData,
@@ -25,11 +28,12 @@ import type {
   ToolResultData,
   ToolStartedData,
   TurnEndData,
+  TurnEndReason,
   UserMessageData,
 } from "../core/types.ts";
 
 export type PermissionStatus = "pending" | "allowed" | "denied";
-export type ToolCallStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled" | "unknown";
+export type ToolCallStatus = "pending" | "running" | "succeeded" | "partial" | "failed" | "cancelled" | "unknown";
 
 export interface SessionView {
   sessionId: string;
@@ -45,6 +49,8 @@ export interface MessageView {
   content: string | ContentBlock[];
   /** assistant/message 的来源 chunk 是否出现在同一事件数组中；为 true 表示流式路径已可展示 */
   streamed: boolean;
+  /** 仅 assistant/message 携带，供主会话截断/空答诊断使用（ADR-0011） */
+  stopReason?: StopReason;
 }
 
 export interface PermissionView {
@@ -69,6 +75,11 @@ export interface ToolCallView {
   durationMs?: number;
   origin?: ToolResultData["origin"];
   permissionStatus?: PermissionStatus;
+  /** 已按 callId 关联的子任务交付元数据（ADR-0011；旧日志或普通工具缺省） */
+  delivery?: DeliveryStatus;
+  terminalStopReason?: StopReason;
+  summaryTruncated?: boolean;
+  subagentReason?: TurnEndReason;
 }
 
 export interface CompactionView {
@@ -102,7 +113,7 @@ export type ViewModelEntry =
   | { kind: "compaction-end"; seq: number; view: CompactionView }
   | { kind: "subagent-started"; seq: number; data: SubagentStartedData }
   | { kind: "subagent-end"; seq: number; data: SubagentEndData }
-  | { kind: "turn-end"; seq: number; data: TurnEndData }
+  | { kind: "turn-end"; seq: number; data: TurnEndData; notice?: TurnNotice }
   | { kind: "agent-error"; seq: number; data: AgentErrorData };
 
 export interface ViewModel {
@@ -134,12 +145,14 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
   const messages: MessageView[] = [];
   const permissions = new Map<string, PermissionView>();
   const toolCalls = new Map<string, ToolCallView>();
+  const subagentEndsByCallId = new Map<string, SubagentEndData>();
   const mainUsage = emptyUsage();
   const subagentUsage = emptyUsage();
   const streamedChunkSeqs = new Set(events.filter((e) => e.type === "assistant/chunk").map((e) => e.seq));
 
   let session: SessionView | undefined;
   let compaction: CompactionView | undefined;
+  let lastTurnAssistant: AssistantMessageData | undefined;
 
   const permission = (callId: string, toolName = "unknown"): PermissionView => {
     const existing = permissions.get(callId);
@@ -177,7 +190,12 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
         entries.push({ kind: "assistant-chunk", seq: event.seq, chunk: event.data as StreamChunk });
         break;
       }
+      case "turn/start": {
+        lastTurnAssistant = undefined;
+        break;
+      }
       case "user/message": {
+        lastTurnAssistant = undefined;
         const { message } = event.data as UserMessageData;
         const view: MessageView = { seq: event.seq, role: "user", content: message.content, streamed: false };
         messages.push(view);
@@ -193,12 +211,14 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
       }
       case "assistant/message": {
         const d = event.data as AssistantMessageData;
+        lastTurnAssistant = d;
         const streamed = d.sourceEventSeqs.some((seq) => streamedChunkSeqs.has(seq));
         const view: MessageView = {
           seq: event.seq,
           role: "assistant",
           content: d.message.content,
           streamed,
+          stopReason: d.stopReason,
         };
         messages.push(view);
         entries.push({ kind: "assistant-message", seq: event.seq, message: view });
@@ -251,9 +271,20 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
         view.isError = d.isError;
         view.durationMs = d.durationMs;
         view.origin = d.origin;
+        const subEnd = subagentEndsByCallId.get(d.callId);
+        if (subEnd !== undefined) {
+          if (subEnd.delivery !== undefined) view.delivery = subEnd.delivery;
+          if (subEnd.terminalStopReason !== undefined) view.terminalStopReason = subEnd.terminalStopReason;
+          if (subEnd.summaryTruncated !== undefined) view.summaryTruncated = subEnd.summaryTruncated;
+          view.subagentReason = subEnd.reason;
+        }
+        // ADR-0011 状态优先级：恢复/取消 origin > 已关联子任务交付状态 > 通用 isError
         view.status =
           d.origin === "cancelled" ? "cancelled"
           : d.origin === "unknown" ? "unknown"
+          : subEnd?.delivery === "partial" ? "partial"
+          : subEnd?.delivery === "complete" ? "succeeded"
+          : subEnd?.delivery === "empty" || subEnd?.delivery === "failed" ? "failed"
           : d.isError ? "failed" : "succeeded";
         entries.push({ kind: "tool-result", seq: event.seq, view });
         break;
@@ -294,11 +325,24 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
       case "subagent/end": {
         const d = event.data as SubagentEndData;
         addUsage(subagentUsage, { inputTokens: d.inputTokens, outputTokens: d.outputTokens });
+        if (d.callId !== undefined) {
+          subagentEndsByCallId.set(d.callId, d);
+          const call = toolCalls.get(d.callId);
+          if (call !== undefined) {
+            if (d.delivery !== undefined) call.delivery = d.delivery;
+            if (d.terminalStopReason !== undefined) call.terminalStopReason = d.terminalStopReason;
+            if (d.summaryTruncated !== undefined) call.summaryTruncated = d.summaryTruncated;
+            call.subagentReason = d.reason;
+          }
+        }
         entries.push({ kind: "subagent-end", seq: event.seq, data: d });
         break;
       }
       case "turn/end": {
-        entries.push({ kind: "turn-end", seq: event.seq, data: event.data as TurnEndData });
+        const d = event.data as TurnEndData;
+        const notice = describeMainTurnNotice(d.reason, lastTurnAssistant);
+        lastTurnAssistant = undefined;
+        entries.push({ kind: "turn-end", seq: event.seq, data: d, ...(notice !== null ? { notice } : {}) });
         break;
       }
       case "agent/error": {
@@ -328,4 +372,37 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
     ...(compaction !== undefined ? { compaction } : {}),
     entries,
   };
+}
+
+/**
+ * 提取恢复会话时值得在行式横幅提示的最近交付异常（ADR-0011）：
+ * 行式模式恢复不重放历史输出，因此在启动横幅补充最近一次异常子任务或截断回合的原因与下一步。
+ */
+export function summarizeResumeDeliveryIssues(events: readonly EventEnvelope[]): string[] {
+  const vm = buildViewModel(events);
+  const lines: string[] = [];
+
+  for (let i = vm.entries.length - 1; i >= 0; i--) {
+    const entry = vm.entries[i]!;
+    if (entry.kind === "subagent-end") {
+      if (entry.data.delivery !== undefined && entry.data.delivery !== "complete") {
+        const info = describeSubagentDelivery(entry.data);
+        if (info !== null) {
+          const step = info.nextStep !== undefined ? `（${info.nextStep}）` : "";
+          lines.push(`最近子任务异常：${info.icon} ${info.label}${step}`);
+        }
+      }
+      break;
+    }
+  }
+
+  for (let i = vm.entries.length - 1; i >= 0; i--) {
+    const entry = vm.entries[i]!;
+    if (entry.kind === "turn-end") {
+      if (entry.notice !== undefined) lines.push(entry.notice.text);
+      break;
+    }
+  }
+
+  return lines;
 }

@@ -250,7 +250,7 @@ async function executeToolCall(
 
   const started = Date.now();
   try {
-    const output = await tool.invoke(use.input, { signal });
+    const output = await tool.invoke(use.input, { signal, callId: use.id });
     writeResult(output.content, output.isError === true, Date.now() - started);
   } catch (err) {
     // 工具内部异常兜底：也作为错误结果回喂，不让循环崩溃

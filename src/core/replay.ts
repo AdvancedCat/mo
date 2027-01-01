@@ -17,7 +17,16 @@
  */
 import { readEventFileTolerant } from "./event-log.ts";
 import { deriveMessages } from "./derive.ts";
-import type { AssistantMessageData, CompactionEndData, ContentBlock, EventEnvelope, Message } from "./types.ts";
+import type {
+  AssistantMessageData,
+  CompactionEndData,
+  ContentBlock,
+  EventEnvelope,
+  Message,
+  SubagentEndData,
+  SubagentStartedData,
+  ToolResultData,
+} from "./types.ts";
 
 export interface ReplayCheck {
   name: string;
@@ -247,12 +256,93 @@ export function replayTrace(filePath: string): ReplayReport {
   }
   check("消息角色交替（无连续同角色）", alternating);
 
+  // ⑥ 新式子任务事件交付一致性（ADR-0011；旧 v1 trace 无 callId/delivery 自动跳过）
+  verifySubagentDelivery(events, check);
+
   return {
     file: filePath,
     ok: checks.every((c) => c.ok),
     checks,
     stats,
   };
+}
+
+/** 校对新式 subagent/started + subagent/end 与原始 tool/result 的关联与恰好一次交付契约（全量原始事件口径，兼容压缩） */
+function verifySubagentDelivery(
+  events: readonly EventEnvelope[],
+  check: (name: string, ok: boolean, detail?: string | undefined) => void,
+): void {
+  const rawToolUseIds = new Set<string>();
+  const resultsByCallId = new Map<string, ToolResultData[]>();
+  const startedCallIds = new Set<string>();
+  const endByCallId = new Map<string, { seq: number; data: SubagentEndData }>();
+  const duplicateEndIds: string[] = [];
+
+  for (const e of events) {
+    if (e.type === "assistant/message") {
+      const content = (e.data as AssistantMessageData).message.content;
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block.type === "tool_use") rawToolUseIds.add(block.id);
+        }
+      }
+    } else if (e.type === "tool/result") {
+      const d = e.data as ToolResultData;
+      const list = resultsByCallId.get(d.callId) ?? [];
+      list.push(d);
+      resultsByCallId.set(d.callId, list);
+    } else if (e.type === "subagent/started") {
+      const d = e.data as SubagentStartedData;
+      if (d.callId !== undefined) startedCallIds.add(d.callId);
+    } else if (e.type === "subagent/end") {
+      const d = e.data as SubagentEndData;
+      if (d.callId !== undefined) {
+        if (endByCallId.has(d.callId)) duplicateEndIds.push(d.callId);
+        endByCallId.set(d.callId, { seq: e.seq, data: d });
+      }
+    }
+  }
+
+  const trackedCallIds = new Set([...startedCallIds, ...endByCallId.keys()]);
+  if (trackedCallIds.size === 0) return;
+
+  const issues: string[] = [];
+  if (duplicateEndIds.length > 0) {
+    issues.push(`重复 subagent/end：${duplicateEndIds.join(", ")}`);
+  }
+
+  for (const callId of trackedCallIds) {
+    if (!rawToolUseIds.has(callId)) {
+      issues.push(`${callId} 未对应任何 assistant tool_use`);
+    }
+    const rawResults = resultsByCallId.get(callId) ?? [];
+    if (rawResults.length > 1) {
+      issues.push(`${callId} 存在 ${rawResults.length} 条重复 tool/result`);
+      continue;
+    }
+    const end = endByCallId.get(callId);
+    if (end === undefined || end.data.delivery === undefined) continue;
+    if (rawResults.length === 0) {
+      // 允许尾部真实中断留下的开放窗口；若其后已有新的 assistant/message 却仍无 tool/result 则属异常
+      const hasLaterAssistant = events.some((e) => e.seq > end.seq && e.type === "assistant/message");
+      if (hasLaterAssistant) {
+        issues.push(`${callId} 已落 subagent/end 且继续调用模型，但缺失 tool/result`);
+      }
+      continue;
+    }
+    const res = rawResults[0]!;
+    if (res.origin === "unknown" || res.origin === "cancelled") continue;
+    const expectedError = end.data.delivery !== "complete";
+    if (res.isError !== expectedError) {
+      issues.push(`${callId} 交付状态 delivery=${end.data.delivery} 与 tool/result.isError=${String(res.isError)} 不一致`);
+    }
+  }
+
+  check(
+    "子任务交付契约一致性（ADR-0011）",
+    issues.length === 0,
+    issues.length === 0 ? `${trackedCallIds.size} 次子任务调用一致` : issues.join("；"),
+  );
 }
 
 /** 派生结果中最后一条 assistant 消息的下标（无则 -1）——恢复无损断言的锚点 */
