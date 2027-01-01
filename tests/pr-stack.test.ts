@@ -5,8 +5,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildPRStacks,
   evaluatePRReadiness,
+  formatGhError,
   parseVerifierVerdict,
   planBottomUpMerge,
+  resolveGhBin,
   summarizeChecks,
 } from "../scripts/pr-stack.mjs";
 
@@ -146,5 +148,17 @@ describe("evaluatePRReadiness 与 planBottomUpMerge", () => {
     const ev = evaluatePRReadiness(bad);
     expect(ev.ready).toBe(false);
     expect(ev.blockers.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("resolveGhBin 与 formatGhError", () => {
+  it("支持 GH_BIN 环境变量覆写，并将未安装/未登录错误转为清晰提示", () => {
+    expect(resolveGhBin({})).toBe("gh");
+    expect(resolveGhBin({ GH_BIN: " /opt/custom/gh " })).toBe("/opt/custom/gh");
+
+    expect(formatGhError({ code: "ENOENT" }, "/opt/custom/gh")).toContain("未找到 GitHub CLI");
+    expect(
+      formatGhError({ stderr: "To get started with GitHub CLI, please run:  gh auth login" }),
+    ).toContain("尚未登录");
   });
 });

@@ -54,6 +54,10 @@ export declare function evaluatePRReadiness(
   opts?: { allowNotes?: boolean; strictMacos?: boolean },
 ): PRReadiness;
 
+export declare function resolveGhBin(env?: NodeJS.ProcessEnv): string;
+
+export declare function formatGhError(err: unknown, ghBin?: string): string;
+
 export declare function planBottomUpMerge(
   stackChain: PRNode[],
   opts?: { allowNotes?: boolean; strictMacos?: boolean },

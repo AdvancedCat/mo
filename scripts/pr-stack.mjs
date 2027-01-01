@@ -275,9 +275,48 @@ export function planBottomUpMerge(stackChain, opts = {}) {
   return { landable, blockedAt, skippedAbove };
 }
 
+/**
+ * 解析 GitHub CLI 可执行路径，支持通过 GH_BIN 环境变量覆写。
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
+export function resolveGhBin(env = process.env) {
+  const custom = env.GH_BIN?.trim();
+  return custom ? custom : "gh";
+}
+
+/**
+ * 将 gh 子进程错误格式化为简洁可执行的中文提示，避免裸堆栈刷屏。
+ * @param {unknown} err
+ * @param {string} ghBin
+ * @returns {string}
+ */
+export function formatGhError(err, ghBin = "gh") {
+  const e = /** @type {{ code?: string; stderr?: string | Buffer; message?: string }} */ (err ?? {});
+  if (e.code === "ENOENT") {
+    return `未找到 GitHub CLI（${ghBin}）。请先安装 gh，或通过 GH_BIN=/path/to/gh 指定路径。`;
+  }
+  const stderr = typeof e.stderr === "string" ? e.stderr : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8") : "";
+  const detail = (stderr || e.message || String(err)).trim();
+  if (/gh auth login|not logged into any GitHub hosts|HTTP 401/i.test(detail)) {
+    return `GitHub CLI（${ghBin}）尚未登录。请先执行 \`gh auth login\`，或通过 GH_BIN=<已认证gh路径> 指定已认证的 CLI。`;
+  }
+  return `调用 ${ghBin} 失败：${detail.split(/\r?\n/).slice(0, 3).join(" | ")}`;
+}
+
 function ghJson(args, cwd) {
-  const out = execFileSync("gh", args, { cwd, encoding: "utf8" });
-  return JSON.parse(out);
+  const ghBin = resolveGhBin();
+  try {
+    const out = execFileSync(ghBin, args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return JSON.parse(out);
+  } catch (err) {
+    console.error(`✗ ${formatGhError(err, ghBin)}`);
+    process.exit(1);
+  }
 }
 
 function fetchOpenPRs(cwd) {
@@ -467,18 +506,19 @@ function cmdShip(cwd, { baseBranch, prRef, method, allowNotes, strictMacos, exec
     if (!execute || plan.landable.length === 0) continue;
 
     // 严格串行自下而上合入；若合入的 PR 上方仍有相邻子节点，先 retarget base 到主干，避免 GitHub 关闭子 PR
+    const ghBin = resolveGhBin();
     for (let i = 0; i < plan.landable.length; i++) {
       const { pr } = plan.landable[i];
       const nextInChain = chain[i + 1];
       if (nextInChain && nextInChain.baseRefName === pr.headRefName) {
         console.log(`  -> Retargeting #${nextInChain.number} base to ${baseBranch} before merging #${pr.number}...`);
-        execFileSync("gh", ["pr", "edit", String(nextInChain.number), "--base", baseBranch], {
+        execFileSync(ghBin, ["pr", "edit", String(nextInChain.number), "--base", baseBranch], {
           cwd,
           stdio: "inherit",
         });
       }
       console.log(`  -> Merging #${pr.number} (${mergeFlag})...`);
-      execFileSync("gh", ["pr", "merge", String(pr.number), mergeFlag, "--delete-branch"], {
+      execFileSync(ghBin, ["pr", "merge", String(pr.number), mergeFlag, "--delete-branch"], {
         cwd,
         stdio: "inherit",
       });

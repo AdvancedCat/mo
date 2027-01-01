@@ -47,6 +47,7 @@ npm test && npm run typecheck               # 测试与类型检查
 | [`docs/plan/milestones/`](docs/plan/milestones/) | 每个里程碑的 spec（范围、Not-in-scope、DoD）与 retro |
 | [`docs/notes/reading-list.md`](docs/notes/reading-list.md) | 按里程碑组织的源码阅读与资料清单 |
 | [`docs/eval/`](docs/eval/README.md) | 评估纪律、任务集格式、trace 归档规则 |
+| [`docs/workflow.md`](docs/workflow.md) | AI 协同研发与 PR 交付工作流操作手册（架构守卫、独立 Verifier、Stacked PRs） |
 
 ## 当前状态
 

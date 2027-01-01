@@ -16,7 +16,7 @@
   4. **Stacked PR 栈观测、托管与自下而上合入引擎（`scripts/pr-stack.mjs` + `pnpm run stack`）**：
      - `babysit` 与 `shipping` 共享单一门禁实现 `evaluatePRReadiness`（验证三律 #3），严格校验 HEAD SHA 一致性（新 commit 推送后旧 `PASS` 自动失效为 `STALE`），沿用既有决策默认将非强制 `macos-seatbelt` job 记为非阻断提示（可用 `--strict-macos` 收紧）；
      - `ship` 严格执行 Bottom-Up Merging（遇到首个未就绪 PR 即截断，默认 dry-run，显式 `--execute` 才合并），合入栈底前自动将相邻子 PR retarget 到 `main` 并在主干前移后暂停要求上层 rebase + 重验。
-- 影响：`.agents/skills/{pr-workflow,code-explore,pr-verifier}/`、`scripts/{check-arch-boundaries,verify-pr,pr-stack}.{mjs,d.mts}`、`tests/{arch-boundaries,verify-pr,pr-stack}.test.ts`、`package.json`、`.github/workflows/ci.yml`、`.github/pull_request_template.md`、`AGENTS.md`、`docs/decisions/README.md`
+- 影响：`.agents/skills/{pr-workflow,code-explore,pr-verifier}/`、`scripts/{check-arch-boundaries,verify-pr,pr-stack}.{mjs,d.mts}`、`tests/{arch-boundaries,verify-pr,pr-stack}.test.ts`、`docs/workflow.md`、`README.md`、`package.json`、`.github/workflows/ci.yml`、`.github/pull_request_template.md`、`AGENTS.md`、`docs/decisions/README.md`
 - 备选：
   - 引入 ESLint + `eslint-plugin-boundaries` 做架构检查：沿用 `2026-12-29-github-ci-pipeline.md` 结论，暂不引入存量 ESLint 配置与额外依赖，复用现有 `typescript` AST 即可零成本精准覆盖；
   - 将完整 Playbook 写进 `AGENTS.md`：违背去散文膨胀原则，改用 `.agents/skills/` 按需加载；
