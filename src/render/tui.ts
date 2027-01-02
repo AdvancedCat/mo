@@ -121,14 +121,23 @@ export class SharedTerminal implements Terminal {
   }
 }
 
-/** 历史流组件：只追加内容，避免修改已进入原生 scrollback 的旧行。 */
+/** 历史流组件：只追加内容，避免修改已进入原生 scrollback 的旧行；按终端宽度增量缓存换行结果。 */
 export class HistoryStreamComponent implements Component {
   private lines: string[] = [];
   private streamActive = false;
+  private cachedWidth = 0;
+  private wrappedLines: string[] = [];
+  /** 每条逻辑行在 wrappedLines 中的起始偏移，供流式末行更新时 O(1) 截断重排 */
+  private visualOffsetByLine: number[] = [];
+  private dirtyFrom = 0;
 
   reset(): void {
     this.lines = [];
     this.streamActive = false;
+    this.cachedWidth = 0;
+    this.wrappedLines = [];
+    this.visualOffsetByLine = [];
+    this.dirtyFrom = 0;
   }
 
   appendEntry(entry: ViewModelEntry): void {
@@ -214,21 +223,39 @@ export class HistoryStreamComponent implements Component {
   }
 
   invalidate(): void {
-    // 行数据按当前宽度重新 wrap，无需额外缓存失效。
+    this.cachedWidth = 0;
+    this.wrappedLines = [];
+    this.visualOffsetByLine = [];
+    this.dirtyFrom = 0;
   }
 
   render(width: number): string[] {
     if (this.lines.length === 0) return [];
-    const result: string[] = [];
     const maxWidth = Math.max(1, width);
-    for (const line of this.lines) {
-      if (line === "") {
-        result.push("");
-        continue;
-      }
-      result.push(...wrapTextWithAnsi(line, maxWidth));
+    if (this.cachedWidth !== maxWidth) {
+      this.cachedWidth = maxWidth;
+      this.wrappedLines = [];
+      this.visualOffsetByLine = [];
+      this.dirtyFrom = 0;
     }
-    return result;
+    if (this.dirtyFrom < this.lines.length) {
+      const startOffset = this.dirtyFrom < this.visualOffsetByLine.length
+        ? this.visualOffsetByLine[this.dirtyFrom]!
+        : this.wrappedLines.length;
+      this.wrappedLines.length = startOffset;
+      this.visualOffsetByLine.length = this.dirtyFrom;
+      for (let i = this.dirtyFrom; i < this.lines.length; i += 1) {
+        this.visualOffsetByLine.push(this.wrappedLines.length);
+        const line = this.lines[i]!;
+        if (line === "") {
+          this.wrappedLines.push("");
+        } else {
+          this.wrappedLines.push(...wrapTextWithAnsi(line, maxWidth));
+        }
+      }
+      this.dirtyFrom = this.lines.length;
+    }
+    return this.wrappedLines.slice();
   }
 
   private appendStreamText(text: string): void {
@@ -242,7 +269,9 @@ export class HistoryStreamComponent implements Component {
         this.appendLine("");
         this.streamActive = true;
       }
-      this.lines[this.lines.length - 1] += parts[i]!;
+      const lastIndex = this.lines.length - 1;
+      this.lines[lastIndex] += parts[i]!;
+      if (lastIndex < this.dirtyFrom) this.dirtyFrom = lastIndex;
     }
   }
 
@@ -257,7 +286,9 @@ export class HistoryStreamComponent implements Component {
   }
 
   private appendLine(line: string): void {
+    const index = this.lines.length;
     this.lines.push(line);
+    if (index < this.dirtyFrom) this.dirtyFrom = index;
   }
 }
 
@@ -375,6 +406,7 @@ export class ToolResultOverlayComponent implements Component, Focusable {
   private firstLine = 0;
   private readonly visibleLineCount: number;
   private viewportHeight: number;
+  private wrapCache: { callId: string; result: string | undefined; innerWidth: number; lines: string[] } | null = null;
 
   constructor(private readonly options: ToolResultOverlayOptions) {
     this.visibleLineCount = Math.max(1, options.visibleLines ?? 14);
@@ -418,7 +450,7 @@ export class ToolResultOverlayComponent implements Component, Focusable {
   }
 
   invalidate(): void {
-    // render 每次按当前宽度重新 wrap；滚动位置会在 render 中按行数收敛。
+    this.wrapCache = null;
   }
 
   render(width: number): string[] {
@@ -426,10 +458,21 @@ export class ToolResultOverlayComponent implements Component, Focusable {
     if (call === undefined) return [];
     const maxWidth = Math.max(1, width);
     const innerWidth = Math.max(1, width - 2);
-    const resultLines =
-      call.result === ""
-        ? ["（空结果）"]
-        : (call.result ?? "").split("\n").flatMap((line) => line === "" ? [""] : wrapTextWithAnsi(line, innerWidth));
+    let resultLines: string[];
+    if (
+      this.wrapCache !== null &&
+      this.wrapCache.callId === call.callId &&
+      this.wrapCache.result === call.result &&
+      this.wrapCache.innerWidth === innerWidth
+    ) {
+      resultLines = this.wrapCache.lines;
+    } else {
+      resultLines =
+        call.result === ""
+          ? ["（空结果）"]
+          : (call.result ?? "").split("\n").flatMap((line) => line === "" ? [""] : wrapTextWithAnsi(line, innerWidth));
+      this.wrapCache = { callId: call.callId, result: call.result, innerWidth, lines: resultLines };
+    }
     const visibleLineCount = this.viewportHeight;
     this.firstLine = Math.min(this.firstLine, Math.max(0, resultLines.length - visibleLineCount));
     const visible = resultLines.slice(this.firstLine, this.firstLine + visibleLineCount);

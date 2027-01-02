@@ -8,9 +8,11 @@ import { cpus } from "node:os";
 import { performance } from "node:perf_hooks";
 import type { Interface } from "node:readline/promises";
 import { Editor, TuiMainScreen, type Terminal } from "@earendil-works/pi-tui";
+import { EventLog } from "../src/core/event-log.ts";
 import type { EventEnvelope } from "../src/core/types.ts";
+import { TuiFrontend } from "../src/frontend/tui.ts";
 import { CliRenderer } from "../src/render/cli.ts";
-import { HistoryStreamComponent, TuiRenderer } from "../src/render/tui.ts";
+import { HistoryStreamComponent, ToolResultOverlayComponent, TuiRenderer } from "../src/render/tui.ts";
 import type { Renderer } from "../src/render/types.ts";
 import { ViewModelStore } from "../src/render/view-model-store.ts";
 import { summarizeResumeDeliveryIssues } from "../src/render/view-model.ts";
@@ -185,18 +187,86 @@ function measureWithSilentStdout<T>(fn: () => T): T {
   }
 }
 
-function measureHistoryWrap(): { multiLine2500Ms: number; singleLine200kMs: number } {
+function measureHistoryWrap(): { multiLineColdMs: number; multiLineWarmAppendMs: number; singleLineColdMs: number; overlayScrollMs: number } {
   const lineCount = quick ? 250 : 2500;
   const multi = new HistoryStreamComponent();
   for (let i = 0; i < lineCount; i++) multi.appendNotice("中".repeat(80));
   const single = new HistoryStreamComponent();
   single.appendNotice("中".repeat(lineCount * 80));
-  const bench = (c: HistoryStreamComponent) => {
+  const benchCold = (c: HistoryStreamComponent) => {
+    c.invalidate();
     c.render(80);
-    const ts = Array.from({ length: rounds }, () => { const s = performance.now(); c.render(80); return performance.now() - s; });
+    const ts = Array.from({ length: rounds }, () => { c.invalidate(); const s = performance.now(); c.render(80); return performance.now() - s; });
     return round3(median(ts));
   };
-  return { multiLine2500Ms: bench(multi), singleLine200kMs: bench(single) };
+  const multiLineColdMs = benchCold(multi);
+  const singleLineColdMs = benchCold(single);
+  // 流式增量帧：已有 lineCount 行历史后，向活跃末行追加中文 chunk 并渲染
+  multi.appendEntry({ kind: "assistant-chunk", seq: 1, chunk: { type: "text-delta", index: 0, text: "流式起头" } });
+  multi.render(80);
+  const warmTs = Array.from({ length: rounds }, (_, i) => {
+    multi.appendEntry({ kind: "assistant-chunk", seq: i + 2, chunk: { type: "text-delta", index: 0, text: CHUNK_TEXT } });
+    const s = performance.now();
+    multi.render(80);
+    return performance.now() - s;
+  });
+  const overlay = new ToolResultOverlayComponent({ onClose() {}, visibleLines: 20 });
+  overlay.update([{ callId: "c-big", toolName: "bash", status: "succeeded", result: Array.from({ length: lineCount }, (_, i) => `结果行 ${i} ${"中".repeat(30)}`).join("\n"), durationMs: 10 }]);
+  overlay.open();
+  overlay.render(80);
+  const scrollTs = Array.from({ length: rounds }, () => {
+    overlay.handleInput("\x1b[6~");
+    const s = performance.now();
+    overlay.render(80);
+    return performance.now() - s;
+  });
+  return {
+    multiLineColdMs,
+    multiLineWarmAppendMs: round3(median(warmTs)),
+    singleLineColdMs,
+    overlayScrollMs: round3(median(scrollTs)),
+  };
+}
+
+async function measureCancelSignalLatency(): Promise<{ p50Ms: number; p95Ms: number }> {
+  const trials = quick ? 3 : 10;
+  const latencies: number[] = [];
+  for (let i = 0; i < trials; i++) {
+    let onInput: ((d: string) => void) | undefined;
+    const term: Terminal = {
+      ...silentTerminal(),
+      start(cb) { onInput = cb; },
+      stop() { onInput = undefined; },
+    };
+    const log = new EventLog(null);
+    let signalReady!: () => void;
+    const waitSignal = new Promise<void>((r) => (signalReady = r));
+    let abortedAt = 0;
+    const frontend = new TuiFrontend({
+      log, createTerminal: () => term, stdin: { isTTY: true }, stdout: { isTTY: true },
+      runTurn: async (_t, signal) => {
+        for (let k = 0; k < 200; k++) log.broadcast("assistant/chunk", { type: "text-delta", index: 0, text: CHUNK_TEXT });
+        signalReady();
+        return await new Promise<"aborted">((resolve) => {
+          signal.addEventListener("abort", () => { abortedAt = performance.now(); resolve("aborted"); }, { once: true });
+        });
+      },
+    });
+    const running = frontend.run({ model: "m", presetName: "std", traceFile: "bench.jsonl" });
+    await new Promise((r) => setImmediate(r));
+    onInput?.("测试");
+    onInput?.("\r");
+    await waitSignal;
+    const pressedAt = performance.now();
+    onInput?.("\x03");
+    await new Promise((r) => setImmediate(r));
+    latencies.push(Math.max(0, abortedAt - pressedAt));
+    onInput?.("/exit");
+    onInput?.("\r");
+    await running;
+  }
+  latencies.sort((a, b) => a - b);
+  return { p50Ms: round3(percentile(latencies, 0.5)), p95Ms: round3(percentile(latencies, 0.95)) };
 }
 
 function measureResumeColdStart(persisted: readonly EventEnvelope[]): number {
@@ -239,6 +309,7 @@ const result = {
   },
   layers,
   historyWrap80: measureHistoryWrap(),
+  cancelSignalLatency: await measureCancelSignalLatency(),
   resumeColdStartMs: measureResumeColdStart(persistedHistory),
 };
 
@@ -259,7 +330,8 @@ if (asJson) {
     fmt(`Store (${historyCount} msgs / ${persistedHistory.length} events)`, layers.storeWithHistory, result.ratios.storeWithHistory), "",
     fmt("CliRenderer (Silent stdout)", layers.cliSilentStdout, result.ratios.cliSilentStdout), "",
     fmt("TuiRenderer (No-Draw Terminal)", layers.tuiNoDraw, result.ratios.tuiNoDraw), "",
-    `- HistoryStreamComponent.render(80): multiLine=${result.historyWrap80.multiLine2500Ms}ms, singleLine=${result.historyWrap80.singleLine200kMs}ms`,
+    `- HistoryStreamComponent.render(80): coldMulti=${result.historyWrap80.multiLineColdMs}ms, warmAppend=${result.historyWrap80.multiLineWarmAppendMs}ms, coldSingle=${result.historyWrap80.singleLineColdMs}ms, overlayScroll=${result.historyWrap80.overlayScrollMs}ms`,
+    `- TUI streaming Ctrl-C → AbortSignal: P50=${result.cancelSignalLatency.p50Ms}ms, P95=${result.cancelSignalLatency.p95Ms}ms`,
     `- Resume cold start (${historyCount} msgs / ${persistedHistory.length} events): ${result.resumeColdStartMs}ms`,
   ];
   console.log(asMarkdown ? lines.join("\n") : lines.join("\n"));
