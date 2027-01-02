@@ -102,6 +102,43 @@ describe("HistoryStreamComponent", () => {
     expect(lines).toContain("中文文件");
   });
 
+  it("按宽度增量换行缓存与全量重排逐行等价（流式末行追加、换行、resize、invalidate、reset）", () => {
+    const cached = new HistoryStreamComponent();
+    const fresh = () => {
+      const ref = new HistoryStreamComponent();
+      for (const e of fed) ref.appendEntry(e);
+      return ref;
+    };
+    const fed: ReturnType<typeof streamedModel>["entries"] = [
+      { kind: "user-message", seq: 1, message: { seq: 1, role: "user", content: "中文长行测试一二三四五六七八九十", streamed: false } },
+      { kind: "assistant-chunk", seq: 2, chunk: { type: "text-delta", index: 0, text: "第一段" } },
+    ];
+    for (const e of fed) cached.appendEntry(e);
+    expect(cached.render(16)).toEqual(fresh().render(16));
+
+    // 活跃末行增量追加中文与换行
+    const more: ReturnType<typeof streamedModel>["entries"] = [
+      { kind: "assistant-chunk", seq: 3, chunk: { type: "text-delta", index: 0, text: "继续拼接中文宽度字符\n第二行内容" } },
+      { kind: "assistant-chunk", seq: 4, chunk: { type: "text-delta", index: 0, text: "收尾。" } },
+    ];
+    for (const e of more) {
+      fed.push(e);
+      cached.appendEntry(e);
+      expect(cached.render(16)).toEqual(fresh().render(16));
+    }
+
+    // 终端 resize（窄屏 ↔ 宽屏）与显式 invalidate
+    for (const w of [10, 40, 12]) {
+      expect(cached.render(w)).toEqual(fresh().render(w));
+    }
+    cached.invalidate();
+    expect(cached.render(12)).toEqual(fresh().render(12));
+
+    // reset 清空缓存
+    cached.reset();
+    expect(cached.render(12)).toEqual([]);
+  });
+
 });
 
 describe("ToolResultOverlayComponent", () => {
@@ -151,6 +188,29 @@ describe("ToolResultOverlayComponent", () => {
     expect(overlay.open()).toBe(true);
     overlay.handleInput("\x0f");
     expect(closed).toEqual([true, true]);
+
+    // 缓存失效验证：先固定宽度 40 独立验证同 callId 经 upsertCall / update 替换正文能正确失效旧缓存
+    expect(overlay.render(40).join("\n")).toContain("第二个结果");
+    overlay.upsertCall({ callId: "call-2", toolName: "read", status: "succeeded", result: "经 upsertCall 替换的正文", durationMs: 25 });
+    const afterUpsert = overlay.render(40).join("\n");
+    expect(afterUpsert).toContain("经 upsertCall 替换的正文");
+    expect(afterUpsert).not.toContain("第二个结果");
+
+    overlay.update([
+      { callId: "call-1", toolName: "bash", status: "succeeded", result: "第一条", durationMs: 12 },
+      { callId: "call-2", toolName: "read", status: "succeeded", result: "经 update 替换的长中文内容一二三四五六七八", durationMs: 30 },
+    ]);
+    const afterUpdate = overlay.render(40).join("\n");
+    expect(afterUpdate).toContain("经 update 替换的长中文内容一二三四五六");
+    expect(afterUpdate).toContain("七八");
+    expect(afterUpdate).not.toContain("经 upsertCall 替换的正文");
+
+    // 再单独验证宽度变更与显式 invalidate
+    const narrow = overlay.render(16);
+    expect(narrow.join("\n")).toContain("经 update 替换");
+    expect(narrow.every((line) => visibleWidth(line) <= 16)).toBe(true);
+    overlay.invalidate();
+    expect(overlay.render(16)).toEqual(narrow);
   });
 });
 
