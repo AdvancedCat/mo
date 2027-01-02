@@ -33,15 +33,17 @@
 | [M5](milestones/m5-sandbox-and-permissions.md) | 沙箱与权限 | 危险命令被拦截且有审计记录 | 1–2 周 | ✅ 已完成 |
 | [M6](milestones/m6-evaluation-loop.md) | 评估闭环 | 能产出"改动 → 通过率"影响报告 | 持续 | ✅ 已完成 |
 | [M7](milestones/m7-tui.md) | TUI 界面 | 渲染接缝经受第二前端检验；resume 历史可视化重建 | 2–3 周 | ✅ 已完成 |
+| [M8](milestones/m8-session-reliability.md) | 会话记录与子任务结果 | 已知凭证不入会话与模型上下文；子任务终止原因与交付契约统一 | ~1 周 | ✅ 已完成 |
+| [M9](milestones/m9-runtime-ux-and-performance.md) | 运行时体验与性能 | ViewModelStore 与双 Renderer 流式增量优化 + 性能基准；子任务进度、上下文水位与 Markdown 渲染 | 2–3 周 | 🚧 已立项 |
 
 spec 细则见 `milestones/` 下各文件（每个都含显式 Not-in-scope）。
 
-**M7 已完成，下一阶段尚未立项。** 建议先解决会话记录里的凭证暴露与子任务空结果，再优化长会话的界面响应。早期草案优先考虑排队输入，现将它移到交互阶段，避免在工具结果语义尚不清楚时引入新的消息时序。
+**M8 已完成（A1 / A2 均已合入 main，关联 ADR-0010 / ADR-0011），当前立项进入 M9。** 先完成 B1 流式视图基线与同步增量优化（[#7](https://github.com/AdvancedCat/mo/issues/7)，决策见 [2027-01-02-b1-viewmodel-streaming-design.md](../decisions/2027-01-02-b1-viewmodel-streaming-design.md)），再推进 B2 运行时反馈增强（[#15](https://github.com/AdvancedCat/mo/issues/15)）。评估 B1 期间发现的两项现有 TUI 缺陷已独立拆出追踪（[#37](https://github.com/AdvancedCat/mo/issues/37)、[#38](https://github.com/AdvancedCat/mo/issues/38)），不与性能收益混测。
 
-| 顺序 | 规划入口 | 下一次评审要确认什么 |
+| 顺序 | 规划入口 | 当前重点与验收焦点 |
 |---|---|---|
-| 先做 | [M8 候选 spec · 会话记录与子任务结果](milestones/m8-session-reliability.md) | 模拟凭证不会进入会话，截断与空回答不会被误报为成功 |
-| 接着做 | [M7 之后的工作计划](future-directions.md) | 用相同事件验证实时与恢复视图，用长会话测出增量更新的收益 |
+| 当前里程碑 | [M9 spec · 运行时体验与性能](milestones/m9-runtime-ux-and-performance.md) | B1 同步增量状态机 + 可选 `renderDelta?` + 同机前后对照；B2 子任务进度、当前上下文水位与 Markdown 渲染 |
+| 后续候选 | [M7 之后的工作计划](future-directions.md) | C1–C3 跨仓库配置/会话/项目指令，以及按反馈拉动的 D/W/K/X/P 方向 |
 | 贯穿各阶段 | [评估纪律](../eval/README.md) | 固定任务集守住已有能力，新增场景单独记录真实触发和用户反馈 |
 
 ## 贯穿性纪律
