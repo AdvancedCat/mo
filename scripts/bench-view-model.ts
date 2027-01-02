@@ -37,7 +37,7 @@ const sizes = quick ? [100, 200, 400] : [1000, 2000, 4000];
 const historyCount = quick ? 100 : 1000;
 const CHUNK_TEXT = "你好";
 
-const noopRenderer: Renderer = { prime() {}, render() {}, ask: async () => false };
+const noopRenderer: Renderer = { prime() {}, render() {}, renderDelta() {}, ask: async () => false };
 const fakeRl = (): Interface => new EventEmitter() as unknown as Interface;
 
 function silentTerminal(): Terminal {
@@ -131,7 +131,7 @@ function measureLayer(makeRenderer: () => Renderer, initialHistory: readonly Eve
       store.append(turn.toolResult);
       const toolResultMs = performance.now() - tr;
       store.append(turn.turnEnd);
-      const retainedChunkEntries = store.snapshot().entries.filter((e) => e.kind === "assistant-chunk").length;
+      const retainedChunkEntries = store.retainedChunkCount;
       chunkLatencies.sort((a, b) => a - b);
       return {
         totalMs, commitMs, toolResultMs, retainedChunkEntries,
