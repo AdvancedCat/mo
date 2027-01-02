@@ -88,12 +88,12 @@ function makeComprehensiveStream(): EventEnvelope[] {
 function stableProjection(vm: ViewModel) {
   return {
     session: vm.session,
-    messages: vm.messages.map(({ seq, role, content, stopReason }) => ({ seq, role, content, stopReason })),
+    messages: vm.messages,
     toolCalls: vm.toolCalls,
     permissions: vm.permissions,
     tokenUsage: vm.tokenUsage,
     compaction: vm.compaction,
-    nonChunkKinds: vm.entries.filter((e) => e.kind !== "assistant-chunk").map((e) => [e.kind, e.seq]),
+    nonChunkEntries: vm.entries.filter((e) => e.kind !== "assistant-chunk"),
   };
 }
 
@@ -174,12 +174,11 @@ describe("B1 护栏 · Layer 2：双 Renderer 实时交接、恢复与中途取�
 describe("B1 护栏 · Layer 3：前端生命周期（print 同步顺序与 TUI 中止退出）", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("LineFrontend -p 模式在流式输出后同步落出正文且退出码不变", async () => {
-    const stdoutWrites: string[] = [];
-    vi.spyOn(process.stdout, "write").mockImplementation(((s: string) => { stdoutWrites.push(s); return true; }) as typeof process.stdout.write);
-    const footer: string[] = [];
+  it("LineFrontend -p 模式在流式输出后同步落出正文且严格早于 trace 收尾，退出码不变", async () => {
+    const timeline: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(((s: string) => { timeline.push(`stdout:${s}`); return true; }) as typeof process.stdout.write);
     const output = new PassThrough();
-    output.on("data", (b: Buffer) => footer.push(b.toString()));
+    output.on("data", (b: Buffer) => timeline.push(`footer:${b.toString()}`));
     const log = new EventLog(null);
     const frontend = new LineFrontend({
       log, input: new PassThrough(), output,
@@ -192,11 +191,14 @@ describe("B1 护栏 · Layer 3：前端生命周期（print 同步顺序与 TUI 
       },
     });
     await expect(frontend.run({ mode: "print", prompt: "hi", model: "m", presetName: "min", traceFile: "t.jsonl" })).resolves.toBe(0);
-    expect(stdoutWrites.join("").match(/流式回答/g)).toHaveLength(1);
-    expect(footer.join("")).toContain("turn: completed");
+    const bodyIdx = timeline.findIndex((item) => item.includes("stdout:流式回答"));
+    const footerIdx = timeline.findIndex((item) => item.includes("footer:") && item.includes("turn: completed"));
+    expect(bodyIdx).toBeGreaterThanOrEqual(0);
+    expect(footerIdx).toBeGreaterThan(bodyIdx);
+    expect(timeline.filter((item) => item.startsWith("stdout:")).join("").match(/流式回答/g)).toHaveLength(1);
   });
 
-  it("TuiFrontend 流式期间 Ctrl-C 立即触发 AbortSignal 且退出后不再写入终端", async () => {
+  it("TuiFrontend 流式期间 Ctrl-C 立即触发 AbortSignal 且退出并等待一个绘制周期后不再写入终端", async () => {
     const terminal = new FakeTerminal();
     const log = new EventLog(null);
     let signal: AbortSignal | undefined;
@@ -221,6 +223,7 @@ describe("B1 护栏 · Layer 3：前端生命周期（print 同步顺序与 TUI 
     await expect(running).resolves.toBe(0);
     const writesAfterStop = terminal.writes.length;
     log.broadcast("assistant/chunk", { type: "text-delta", index: 0, text: "晚到片段" });
+    await new Promise((r) => setTimeout(r, 25));
     expect(terminal.writes.length).toBe(writesAfterStop);
   });
 });

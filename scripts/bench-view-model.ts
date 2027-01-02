@@ -113,10 +113,7 @@ function measureLayer(makeRenderer: () => Renderer, initialHistory: readonly Eve
   const startSeq = initialHistory.length > 0 ? initialHistory[initialHistory.length - 1]!.seq + 1 : 1;
   return sizes.map((size) => {
     const turn = makeStreamTurn(startSeq, size, String(size));
-    const runOnce = () => {
-      const gc = (globalThis as { gc?: () => void }).gc;
-      if (measureHeap && gc) gc();
-      const heapBefore = measureHeap && gc ? process.memoryUsage().heapUsed : null;
+    const runTimingOnce = () => {
       const store = new ViewModelStore(makeRenderer(), initialHistory);
       const chunkLatencies: number[] = [];
       const t0 = performance.now();
@@ -135,17 +132,35 @@ function measureLayer(makeRenderer: () => Renderer, initialHistory: readonly Eve
       const toolResultMs = performance.now() - tr;
       store.append(turn.turnEnd);
       const retainedChunkEntries = store.snapshot().entries.filter((e) => e.kind === "assistant-chunk").length;
-      if (measureHeap && gc) gc();
-      const heapDeltaKB = heapBefore !== null ? (process.memoryUsage().heapUsed - heapBefore) / 1024 : null;
       chunkLatencies.sort((a, b) => a - b);
       return {
-        totalMs, commitMs, toolResultMs, retainedChunkEntries, heapDeltaKB,
+        totalMs, commitMs, toolResultMs, retainedChunkEntries,
         p50: percentile(chunkLatencies, 0.5), p95: percentile(chunkLatencies, 0.95), p99: percentile(chunkLatencies, 0.99),
       };
     };
-    runOnce(); // 预热 1 轮
-    const samples = Array.from({ length: rounds }, () => runOnce());
-    const heapDeltas = samples.map((s) => s.heapDeltaKB).filter((v): v is number => v !== null);
+    const runMemoryOnce = (): number | null => {
+      const gc = (globalThis as { gc?: () => void }).gc;
+      if (!measureHeap || !gc) return null;
+      gc();
+      const heapBefore = process.memoryUsage().heapUsed;
+      const store = new ViewModelStore(makeRenderer(), initialHistory);
+      for (const ev of turn.chunks) store.append(ev);
+      store.append(turn.commit);
+      store.append(turn.toolStarted);
+      store.append(turn.toolResult);
+      store.append(turn.turnEnd);
+      gc();
+      const heapDeltaKB = (process.memoryUsage().heapUsed - heapBefore) / 1024;
+      // 采样后再访问 store，确保其在 GC 采样时仍可达，不被提前回收
+      if (store.snapshot().messages.length < 0) throw new Error("unreachable");
+      return heapDeltaKB;
+    };
+    runTimingOnce(); // 预热 1 轮
+    const samples = Array.from({ length: rounds }, () => runTimingOnce());
+    if (measureHeap) runMemoryOnce(); // 预热 1 轮内存路径
+    const heapDeltas = measureHeap
+      ? Array.from({ length: rounds }, () => runMemoryOnce()).filter((v): v is number => v !== null)
+      : [];
     return {
       size,
       totalMedianMs: round3(median(samples.map((s) => s.totalMs))),
@@ -199,7 +214,8 @@ function measureResumeColdStart(persisted: readonly EventEnvelope[]): number {
 
 const persistedHistory = makePersistedHistory(historyCount);
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { dependencies: Record<string, string> };
-const ratio4kTo2k = (m: SeriesMetric[]) => (m.length >= 3 && m[1]!.totalMedianMs > 0 ? round3(m[2]!.totalMedianMs / m[1]!.totalMedianMs) : null);
+const ratioScale = { numeratorSize: sizes[2]!, denominatorSize: sizes[1]! };
+const tailRatio = (m: SeriesMetric[]) => (m.length >= 3 && m[1]!.totalMedianMs > 0 ? round3(m[2]!.totalMedianMs / m[1]!.totalMedianMs) : null);
 
 const layers = {
   storeEmpty: measureLayer(() => noopRenderer, [], true),
@@ -211,13 +227,15 @@ const result = {
   meta: {
     node: process.version, platform: process.platform, arch: process.arch,
     cpu: cpus()[0]?.model ?? "unknown", piTui: pkg.dependencies["@earendil-works/pi-tui"] ?? "unknown",
-    gcExposed: typeof (globalThis as { gc?: unknown }).gc === "function", rounds, sizes, historyCount,
+    gcExposed: typeof (globalThis as { gc?: unknown }).gc === "function", rounds, sizes,
+    historyMessageCount: historyCount, historyEventCount: persistedHistory.length,
   },
+  ratioScale,
   ratios: {
-    storeEmpty4kOver2k: ratio4kTo2k(layers.storeEmpty),
-    storeWithHistory4kOver2k: ratio4kTo2k(layers.storeWithHistory),
-    cliSilentStdout4kOver2k: ratio4kTo2k(layers.cliSilentStdout),
-    tuiNoDraw4kOver2k: ratio4kTo2k(layers.tuiNoDraw),
+    storeEmpty: tailRatio(layers.storeEmpty),
+    storeWithHistory: tailRatio(layers.storeWithHistory),
+    cliSilentStdout: tailRatio(layers.cliSilentStdout),
+    tuiNoDraw: tailRatio(layers.tuiNoDraw),
   },
   layers,
   historyWrap80: measureHistoryWrap(),
@@ -227,8 +245,9 @@ const result = {
 if (asJson) {
   console.log(JSON.stringify(result, null, 2));
 } else {
+  const ratioLabel = `${ratioScale.numeratorSize}/${ratioScale.denominatorSize}`;
   const fmt = (name: string, ms: SeriesMetric[], ratio: number | null) => [
-    `### ${name} (4k/2k = ${ratio ?? "n/a"}×)`,
+    `### ${name} (${ratioLabel} = ${ratio ?? "n/a"}×)`,
     "| size | total median (ms) | chunk P50/P95/P99 (ms) | commit (ms) | tool/result (ms) | heapΔ (KB) | retained chunks |",
     "|---:|---:|---:|---:|---:|---:|---:|",
     ...ms.map((r) => `| ${r.size} | ${r.totalMedianMs} | ${r.chunkP50Ms} / ${r.chunkP95Ms} / ${r.chunkP99Ms} | ${r.commitMedianMs} | ${r.toolResultMedianMs} | ${r.heapDeltaKB ?? "n/a"} | ${r.retainedChunkEntries} |`),
@@ -236,12 +255,12 @@ if (asJson) {
   const lines = [
     `# ViewModelStore Layered Benchmark (${result.meta.node}, ${result.meta.cpu}, pi-tui ${result.meta.piTui}, rounds=${rounds}, gc=${result.meta.gcExposed})`,
     "",
-    fmt("Store (Empty History)", layers.storeEmpty, result.ratios.storeEmpty4kOver2k), "",
-    fmt(`Store (${historyCount} History Events)`, layers.storeWithHistory, result.ratios.storeWithHistory4kOver2k), "",
-    fmt("CliRenderer (Silent stdout)", layers.cliSilentStdout, result.ratios.cliSilentStdout4kOver2k), "",
-    fmt("TuiRenderer (No-Draw Terminal)", layers.tuiNoDraw, result.ratios.tuiNoDraw4kOver2k), "",
+    fmt("Store (Empty History)", layers.storeEmpty, result.ratios.storeEmpty), "",
+    fmt(`Store (${historyCount} msgs / ${persistedHistory.length} events)`, layers.storeWithHistory, result.ratios.storeWithHistory), "",
+    fmt("CliRenderer (Silent stdout)", layers.cliSilentStdout, result.ratios.cliSilentStdout), "",
+    fmt("TuiRenderer (No-Draw Terminal)", layers.tuiNoDraw, result.ratios.tuiNoDraw), "",
     `- HistoryStreamComponent.render(80): multiLine=${result.historyWrap80.multiLine2500Ms}ms, singleLine=${result.historyWrap80.singleLine200kMs}ms`,
-    `- Resume cold start (${historyCount} history events): ${result.resumeColdStartMs}ms`,
+    `- Resume cold start (${historyCount} msgs / ${persistedHistory.length} events): ${result.resumeColdStartMs}ms`,
   ];
   console.log(asMarkdown ? lines.join("\n") : lines.join("\n"));
 }
