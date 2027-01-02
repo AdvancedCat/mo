@@ -22,6 +22,7 @@ ADR 的低门槛版：不够格进 ADR 的一般性结论（特性设计、技�
 
 | 日期 | 结论 | 影响 |
 |---|---|---|
+| 2027-01-02 | [B1 ViewModelStore 流式更新优化设计：单一投影状态机 + 可选 `renderDelta?` 同步增量路径、暂缓跨事件异步队列、3-PR 切片与独立拆分两项 TUI 缺陷（#37/#38）](2027-01-02-b1-viewmodel-streaming-design.md) | M9 spec、`roadmap.md`、`future-directions.md`、Issue #7 / #37 / #38（后续 `src/render/*`，`src/core/` 零改动） |
 | 2027-01-01 | [高吞吐、高确定性 AI 协同研发与 PR 交付工作流：Playbook 路由 Skills、AST 架构边界守卫、SHA 绑定独立 Verifier、Stacked PR 托管与自下而上合入](2027-01-01-pr-delivery-workflow.md) | `.agents/skills/` 三技能、`scripts/{check-arch-boundaries,verify-pr,pr-stack}.{mjs,d.mts}`、三单测、`package.json`、`ci.yml`、PR 模板、`AGENTS.md` |
 | 2026-12-29 | [GitHub Actions 自动化流水线（P0 + P1）：Ubuntu/Windows 路径子集强门禁、macOS Seatbelt 独立非阻断、英文提交与开源卫生检查、ADR-0005 核心层非阻断观测、eval 任务离线两端验收](2026-12-29-github-ci-pipeline.md) | `.github/workflows/` 四文件、`scripts/check-repo-hygiene.{mjs,d.mts}`、`tests/repo-hygiene.test.ts`、`package.json` |
 | 2026-12-17 | [文件工具路径契约：单一解析入口 `resolveToolPath`/`displayToolPath` + cwd 视角输出路径；修 glob/grep 绝对路径失效、不可用输出与敏感路径权限对齐](2026-12-17-tool-path-contract.md) | src/tools/path.ts（新增）、glob/grep/str-replace-editor、rules/policy、五个测试文件 |

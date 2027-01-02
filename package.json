@@ -13,6 +13,7 @@
   },
   "scripts": {
     "mo": "tsx src/cli.ts",
+    "bench:vm": "node --expose-gc --import tsx scripts/bench-view-model.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "arch": "node scripts/check-arch-boundaries.mjs",
