@@ -209,6 +209,11 @@ export class ViewModelProjector {
     if (this.activeChunkSeqs.size > 0) this.activeChunkSeqs.clear();
   }
 
+  /** 当前内部仍持有的在途瞬态 chunk 数量（同时涵盖条目与序号集合，均清空时为 0） */
+  get retainedChunkCount(): number {
+    return Math.max(this.pendingChunkEntries.length, this.activeChunkSeqs.size);
+  }
+
   private tokenUsageSnapshot(): TokenUsageView {
     return {
       main: usageSnapshot(this.mainUsage),

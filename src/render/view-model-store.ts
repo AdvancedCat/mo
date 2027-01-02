@@ -34,4 +34,9 @@ export class ViewModelStore {
   snapshot(): ViewModel {
     return this.projector.snapshot();
   }
+
+  /** 当前 Store 内部仍持有的在途瞬态 chunk 数量（消息提交、取消或报错收尾后应归 0） */
+  get retainedChunkCount(): number {
+    return this.projector.retainedChunkCount;
+  }
 }

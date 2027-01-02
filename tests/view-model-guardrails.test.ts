@@ -140,20 +140,32 @@ describe("B1 护栏 · Layer 1：纯投影逐前缀等价与快照隔离", () =>
     };
     const store = new ViewModelStore(deltaRenderer);
     store.append(chunk(1, { type: "text-delta", index: 0, text: "在途" }));
+    expect(store.retainedChunkCount).toBe(1);
     expect(store.snapshot().entries.filter((e) => e.kind === "assistant-chunk")).toHaveLength(1);
     store.append(ev("assistant/message", {
       message: { role: "assistant", content: "在途" },
       usage: { inputTokens: 1, outputTokens: 1 }, stopReason: "end_turn", sourceEventSeqs: [1],
     }, 2));
+    expect(store.retainedChunkCount).toBe(0);
     expect(store.snapshot().entries.filter((e) => e.kind === "assistant-chunk")).toHaveLength(0);
     expect(store.snapshot().messages[0]?.streamed).toBe(true);
+    // 折叠后的 snapshot 直接交给全新 TuiRenderer.prime() 也不漏正文且不重复
+    const freshTui = makeTuiRenderer();
+    const collapsedSnap = store.snapshot();
+    freshTui.prime(collapsedSnap);
+    freshTui.render(collapsedSnap);
+    expect(freshTui.history.render(80).join("\n").match(/在途/g)).toHaveLength(1);
     // 中途取消后释放
     store.append(chunk(3, { type: "text-delta", index: 0, text: "中断前" }));
+    expect(store.retainedChunkCount).toBe(1);
     store.append(ev("turn/end", { reason: "aborted" }, 4));
+    expect(store.retainedChunkCount).toBe(0);
     expect(store.snapshot().entries.filter((e) => e.kind === "assistant-chunk")).toHaveLength(0);
     // 报错后释放
     store.append(chunk(5, { type: "text-delta", index: 0, text: "报错前" }));
+    expect(store.retainedChunkCount).toBe(1);
     store.append(ev("agent/error", { stage: "provider", message: "boom" }, 6));
+    expect(store.retainedChunkCount).toBe(0);
     expect(store.snapshot().entries.filter((e) => e.kind === "assistant-chunk")).toHaveLength(0);
     expect(deltaCalls.length).toBe(6);
     expect(renderCalls.length).toBe(0);

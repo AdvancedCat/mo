@@ -633,7 +633,23 @@ export class TuiRenderer implements Renderer {
       }
     }
     if (this.initialViewModel !== undefined) {
-      for (const entry of this.initialViewModel.entries) this.history.appendEntry(entry);
+      let sawChunk = false;
+      for (const entry of this.initialViewModel.entries) {
+        if (entry.kind === "assistant-chunk") {
+          sawChunk = true;
+          this.history.appendEntry(entry);
+        } else if (entry.kind === "assistant-message") {
+          // 若快照已折叠释放 chunk，则对新历史组件回退渲染最终正文，避免漏字
+          this.history.appendEntry(
+            entry.message.streamed && !sawChunk
+              ? { ...entry, message: { ...entry.message, streamed: false } }
+              : entry,
+          );
+          sawChunk = false;
+        } else {
+          this.history.appendEntry(entry);
+        }
+      }
     }
     this.lastSeq = this.initialViewModel === undefined ? 0 : lastSeq(this.initialViewModel);
   }
