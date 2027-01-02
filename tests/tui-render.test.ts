@@ -189,12 +189,28 @@ describe("ToolResultOverlayComponent", () => {
     overlay.handleInput("\x0f");
     expect(closed).toEqual([true, true]);
 
-    // 缓存失效验证：宽度变更、同 callId 结果更新与 invalidate 后立即反映最新换行结果
-    overlay.upsertCall({ callId: "call-2", toolName: "read", status: "succeeded", result: "更新后的长中文内容一二三四五六七八", durationMs: 25 });
-    expect(overlay.render(16).join("\n")).toContain("更新后的长中文");
-    expect(overlay.render(16).every((line) => visibleWidth(line) <= 16)).toBe(true);
+    // 缓存失效验证：先固定宽度 40 独立验证同 callId 经 upsertCall / update 替换正文能正确失效旧缓存
+    expect(overlay.render(40).join("\n")).toContain("第二个结果");
+    overlay.upsertCall({ callId: "call-2", toolName: "read", status: "succeeded", result: "经 upsertCall 替换的正文", durationMs: 25 });
+    const afterUpsert = overlay.render(40).join("\n");
+    expect(afterUpsert).toContain("经 upsertCall 替换的正文");
+    expect(afterUpsert).not.toContain("第二个结果");
+
+    overlay.update([
+      { callId: "call-1", toolName: "bash", status: "succeeded", result: "第一条", durationMs: 12 },
+      { callId: "call-2", toolName: "read", status: "succeeded", result: "经 update 替换的长中文内容一二三四五六七八", durationMs: 30 },
+    ]);
+    const afterUpdate = overlay.render(40).join("\n");
+    expect(afterUpdate).toContain("经 update 替换的长中文内容一二三四五六");
+    expect(afterUpdate).toContain("七八");
+    expect(afterUpdate).not.toContain("经 upsertCall 替换的正文");
+
+    // 再单独验证宽度变更与显式 invalidate
+    const narrow = overlay.render(16);
+    expect(narrow.join("\n")).toContain("经 update 替换");
+    expect(narrow.every((line) => visibleWidth(line) <= 16)).toBe(true);
     overlay.invalidate();
-    expect(overlay.render(40).join("\n")).toContain("更新后的长中文内容一二三四五六七八");
+    expect(overlay.render(16)).toEqual(narrow);
   });
 });
 

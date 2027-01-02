@@ -187,7 +187,15 @@ function measureWithSilentStdout<T>(fn: () => T): T {
   }
 }
 
-function measureHistoryWrap(): { multiLineColdMs: number; multiLineWarmAppendMs: number; singleLineColdMs: number; overlayScrollMs: number } {
+function measureHistoryWrap(): {
+  multiLineColdMs: number;
+  multiLineWarmAppendMs: number;
+  singleLineColdMs: number;
+  singleLineStreamTotalMs: number;
+  singleLineStreamLastFrameMs: number;
+  overlayColdOpenMs: number;
+  overlayScrollMs: number;
+} {
   const lineCount = quick ? 250 : 2500;
   const multi = new HistoryStreamComponent();
   for (let i = 0; i < lineCount; i++) multi.appendNotice("中".repeat(80));
@@ -201,19 +209,41 @@ function measureHistoryWrap(): { multiLineColdMs: number; multiLineWarmAppendMs:
   };
   const multiLineColdMs = benchCold(multi);
   const singleLineColdMs = benchCold(single);
-  // 流式增量帧：已有 lineCount 行历史后，向活跃末行追加中文 chunk 并渲染
+  // 流式增量帧（含 appendEntry + render）：已有 lineCount 行历史后，向活跃末行追加中文 chunk 并渲染
   multi.appendEntry({ kind: "assistant-chunk", seq: 1, chunk: { type: "text-delta", index: 0, text: "流式起头" } });
   multi.render(80);
   const warmTs = Array.from({ length: rounds }, (_, i) => {
-    multi.appendEntry({ kind: "assistant-chunk", seq: i + 2, chunk: { type: "text-delta", index: 0, text: CHUNK_TEXT } });
     const s = performance.now();
+    multi.appendEntry({ kind: "assistant-chunk", seq: i + 2, chunk: { type: "text-delta", index: 0, text: CHUNK_TEXT } });
     multi.render(80);
     return performance.now() - s;
   });
+  // 无换行持续增长的单行流式追加（每 50 个 chunk 渲染一帧，诚实反映单行活跃重排成本）
+  const streamChunks = quick ? 200 : 2000;
+  const growing = new HistoryStreamComponent();
+  let lastFrameMs = 0;
+  const streamStart = performance.now();
+  for (let i = 1; i <= streamChunks; i++) {
+    growing.appendEntry({ kind: "assistant-chunk", seq: i, chunk: { type: "text-delta", index: 0, text: CHUNK_TEXT } });
+    if (i % 50 === 0) {
+      const f0 = performance.now();
+      growing.render(80);
+      lastFrameMs = performance.now() - f0;
+    }
+  }
+  const singleLineStreamTotalMs = round3(performance.now() - streamStart);
+  const singleLineStreamLastFrameMs = round3(lastFrameMs);
+
   const overlay = new ToolResultOverlayComponent({ onClose() {}, visibleLines: 20 });
   overlay.update([{ callId: "c-big", toolName: "bash", status: "succeeded", result: Array.from({ length: lineCount }, (_, i) => `结果行 ${i} ${"中".repeat(30)}`).join("\n"), durationMs: 10 }]);
   overlay.open();
   overlay.render(80);
+  const coldOpenTs = Array.from({ length: rounds }, () => {
+    overlay.invalidate();
+    const s = performance.now();
+    overlay.render(80);
+    return performance.now() - s;
+  });
   const scrollTs = Array.from({ length: rounds }, () => {
     overlay.handleInput("\x1b[6~");
     const s = performance.now();
@@ -224,6 +254,9 @@ function measureHistoryWrap(): { multiLineColdMs: number; multiLineWarmAppendMs:
     multiLineColdMs,
     multiLineWarmAppendMs: round3(median(warmTs)),
     singleLineColdMs,
+    singleLineStreamTotalMs,
+    singleLineStreamLastFrameMs,
+    overlayColdOpenMs: round3(median(coldOpenTs)),
     overlayScrollMs: round3(median(scrollTs)),
   };
 }
@@ -330,7 +363,8 @@ if (asJson) {
     fmt(`Store (${historyCount} msgs / ${persistedHistory.length} events)`, layers.storeWithHistory, result.ratios.storeWithHistory), "",
     fmt("CliRenderer (Silent stdout)", layers.cliSilentStdout, result.ratios.cliSilentStdout), "",
     fmt("TuiRenderer (No-Draw Terminal)", layers.tuiNoDraw, result.ratios.tuiNoDraw), "",
-    `- HistoryStreamComponent.render(80): coldMulti=${result.historyWrap80.multiLineColdMs}ms, warmAppend=${result.historyWrap80.multiLineWarmAppendMs}ms, coldSingle=${result.historyWrap80.singleLineColdMs}ms, overlayScroll=${result.historyWrap80.overlayScrollMs}ms`,
+    `- HistoryStreamComponent.render(80): coldMulti=${result.historyWrap80.multiLineColdMs}ms, warmAppend=${result.historyWrap80.multiLineWarmAppendMs}ms, coldSingle=${result.historyWrap80.singleLineColdMs}ms, growingSingleStream=${result.historyWrap80.singleLineStreamTotalMs}ms (lastFrame=${result.historyWrap80.singleLineStreamLastFrameMs}ms)`,
+    `- ToolResultOverlayComponent(80): coldOpen=${result.historyWrap80.overlayColdOpenMs}ms, warmScroll=${result.historyWrap80.overlayScrollMs}ms`,
     `- TUI streaming Ctrl-C → AbortSignal: P50=${result.cancelSignalLatency.p50Ms}ms, P95=${result.cancelSignalLatency.p95Ms}ms`,
     `- Resume cold start (${historyCount} msgs / ${persistedHistory.length} events): ${result.resumeColdStartMs}ms`,
   ];
