@@ -13,7 +13,7 @@ import type { ContentBlock, StreamChunk } from "../core/types.ts";
 import type { AskFn, PermissionCallInfo } from "../permissions/gate.ts";
 import { describeSubagentDelivery } from "./delivery-format.ts";
 import type { Renderer } from "./types.ts";
-import type { ToolCallView, ViewModel, ViewModelEntry } from "./view-model.ts";
+import type { ToolCallView, ViewModel, ViewModelDelta, ViewModelEntry } from "./view-model.ts";
 
 const isTTY = process.stdout.isTTY === true;
 const DIM = isTTY ? "\x1b[2m" : "";
@@ -63,6 +63,14 @@ export class CliRenderer implements Renderer {
 
   render(viewModel: ViewModel): void {
     for (const entry of viewModel.entries) {
+      if (entry.seq <= this.lastSeq) continue;
+      this.renderEntry(entry);
+      this.lastSeq = entry.seq;
+    }
+  }
+
+  renderDelta(delta: ViewModelDelta): void {
+    for (const entry of delta.entries) {
       if (entry.seq <= this.lastSeq) continue;
       this.renderEntry(entry);
       this.lastSeq = entry.seq;

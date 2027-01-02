@@ -126,6 +126,24 @@ export interface ViewModel {
   entries: ViewModelEntry[];
 }
 
+export interface ViewModelDelta {
+  /** 本次事件新增的展示条目（空数组表示无新条目，例如 session/start 或 turn/start） */
+  entries: ViewModelEntry[];
+  /** 仅在 token 用量发生变化时提供最新快照 */
+  tokenUsage?: TokenUsageView;
+  /** 仅在压缩状态发生变化时提供最新快照 */
+  compaction?: CompactionView;
+  /** 仅在工具调用结果新增或更新时提供该条调用快照 */
+  updatedToolCall?: ToolCallView;
+}
+
+export interface ViewModelProjectorOptions {
+  /** 是否在消息结束/取消/错误后继续保留原始 assistant-chunk 条目（纯函数 buildViewModel 为 true，实时 Store 为 false） */
+  retainCompletedChunks?: boolean;
+  /** buildViewModel 全量扫描时可预置全部 chunk 序号，保住乱序合成输入的既有语义 */
+  preseededChunkSeqs?: ReadonlySet<number>;
+}
+
 function emptyUsage(): TokenUsage {
   return { inputTokens: 0, outputTokens: 0 };
 }
@@ -139,45 +157,79 @@ function usageSnapshot(value: TokenUsage): TokenUsage {
   return { inputTokens: value.inputTokens, outputTokens: value.outputTokens };
 }
 
-/** 纯函数构建器：同一事件数组必须得到逐字节同构的 ViewModel。 */
-export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
-  const entries: ViewModelEntry[] = [];
-  const messages: MessageView[] = [];
-  const permissions = new Map<string, PermissionView>();
-  const toolCalls = new Map<string, ToolCallView>();
-  const subagentEndsByCallId = new Map<string, SubagentEndData>();
-  const mainUsage = emptyUsage();
-  const subagentUsage = emptyUsage();
-  const streamedChunkSeqs = new Set(events.filter((e) => e.type === "assistant/chunk").map((e) => e.seq));
+/**
+ * 唯一的事件流 → ViewModel 投影状态机（验证三律：同一语义只有一个实现）。
+ *
+ * `buildViewModel(events)` 从空状态依次喂入事件生成快照；`ViewModelStore` 持有同一实例
+ * 逐事件增量推进并在消息完成、取消或出错时释放已结束的瞬态 chunk 条目。
+ */
+export class ViewModelProjector {
+  private readonly retainCompletedChunks: boolean;
+  private readonly entries: ViewModelEntry[] = [];
+  private pendingChunkEntries: ViewModelEntry[] = [];
+  private readonly messages: MessageView[] = [];
+  private readonly permissions = new Map<string, PermissionView>();
+  private readonly toolCalls = new Map<string, ToolCallView>();
+  private readonly subagentEndsByCallId = new Map<string, SubagentEndData>();
+  private readonly activeChunkSeqs: Set<number>;
+  private readonly mainUsage = emptyUsage();
+  private readonly subagentUsage = emptyUsage();
 
-  let session: SessionView | undefined;
-  let compaction: CompactionView | undefined;
-  let lastTurnAssistant: AssistantMessageData | undefined;
+  private session: SessionView | undefined;
+  private compaction: CompactionView | undefined;
+  private lastTurnAssistant: AssistantMessageData | undefined;
 
-  const permission = (callId: string, toolName = "unknown"): PermissionView => {
-    const existing = permissions.get(callId);
+  constructor(options: ViewModelProjectorOptions = {}) {
+    this.retainCompletedChunks = options.retainCompletedChunks ?? true;
+    this.activeChunkSeqs = new Set(options.preseededChunkSeqs);
+  }
+
+  private getOrCreatePermission(callId: string, toolName = "unknown"): PermissionView {
+    const existing = this.permissions.get(callId);
     if (existing) return existing;
     const created: PermissionView = { callId, toolName, inputPreview: "", status: "pending" };
-    permissions.set(callId, created);
+    this.permissions.set(callId, created);
     return created;
-  };
+  }
 
-  const toolCall = (callId: string, toolName = "unknown"): ToolCallView => {
-    const existing = toolCalls.get(callId);
+  private getOrCreateToolCall(callId: string, toolName = "unknown"): ToolCallView {
+    const existing = this.toolCalls.get(callId);
     if (existing) {
       if (existing.toolName === "unknown" && toolName !== "unknown") existing.toolName = toolName;
       return existing;
     }
     const created: ToolCallView = { callId, toolName, status: "pending" };
-    toolCalls.set(callId, created);
+    this.toolCalls.set(callId, created);
     return created;
-  };
+  }
 
-  for (const event of events) {
+  private releasePendingChunks(): void {
+    if (this.retainCompletedChunks) return;
+    if (this.pendingChunkEntries.length > 0) this.pendingChunkEntries = [];
+    if (this.activeChunkSeqs.size > 0) this.activeChunkSeqs.clear();
+  }
+
+  private tokenUsageSnapshot(): TokenUsageView {
+    return {
+      main: usageSnapshot(this.mainUsage),
+      subagent: usageSnapshot(this.subagentUsage),
+      total: {
+        inputTokens: this.mainUsage.inputTokens + this.subagentUsage.inputTokens,
+        outputTokens: this.mainUsage.outputTokens + this.subagentUsage.outputTokens,
+      },
+    };
+  }
+
+  apply(event: EventEnvelope): ViewModelDelta {
+    let deltaEntry: ViewModelEntry | undefined;
+    let tokenUsageChanged = false;
+    let compactionChanged = false;
+    let updatedToolCall: ToolCallView | undefined;
+
     switch (event.type) {
       case "session/start": {
         const d = event.data as SessionStartData;
-        session = {
+        this.session = {
           sessionId: d.sessionId,
           provider: d.provider,
           model: d.model,
@@ -187,32 +239,41 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
         break;
       }
       case "assistant/chunk": {
-        entries.push({ kind: "assistant-chunk", seq: event.seq, chunk: event.data as StreamChunk });
+        this.activeChunkSeqs.add(event.seq);
+        const entry: ViewModelEntry = { kind: "assistant-chunk", seq: event.seq, chunk: event.data as StreamChunk };
+        if (this.retainCompletedChunks) this.entries.push(entry);
+        else this.pendingChunkEntries.push(entry);
+        deltaEntry = entry;
         break;
       }
       case "turn/start": {
-        lastTurnAssistant = undefined;
+        this.lastTurnAssistant = undefined;
+        this.releasePendingChunks();
         break;
       }
       case "user/message": {
-        lastTurnAssistant = undefined;
+        this.lastTurnAssistant = undefined;
+        this.releasePendingChunks();
         const { message } = event.data as UserMessageData;
         const view: MessageView = { seq: event.seq, role: "user", content: message.content, streamed: false };
-        messages.push(view);
-        entries.push({ kind: "user-message", seq: event.seq, message: view });
+        this.messages.push(view);
+        deltaEntry = { kind: "user-message", seq: event.seq, message: view };
+        this.entries.push(deltaEntry);
         break;
       }
       case "context/inject": {
         const { text } = event.data as ContextInjectData;
         const view: MessageView = { seq: event.seq, role: "user", content: text, streamed: false };
-        messages.push(view);
-        entries.push({ kind: "user-message", seq: event.seq, message: view });
+        this.messages.push(view);
+        deltaEntry = { kind: "user-message", seq: event.seq, message: view };
+        this.entries.push(deltaEntry);
         break;
       }
       case "assistant/message": {
         const d = event.data as AssistantMessageData;
-        lastTurnAssistant = d;
-        const streamed = d.sourceEventSeqs.some((seq) => streamedChunkSeqs.has(seq));
+        this.lastTurnAssistant = d;
+        const streamed = d.sourceEventSeqs.some((seq) => this.activeChunkSeqs.has(seq));
+        this.releasePendingChunks();
         const view: MessageView = {
           seq: event.seq,
           role: "assistant",
@@ -220,13 +281,15 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
           streamed,
           stopReason: d.stopReason,
         };
-        messages.push(view);
-        entries.push({ kind: "assistant-message", seq: event.seq, message: view });
-        addUsage(mainUsage, d.usage);
+        this.messages.push(view);
+        deltaEntry = { kind: "assistant-message", seq: event.seq, message: view };
+        this.entries.push(deltaEntry);
+        addUsage(this.mainUsage, d.usage);
+        tokenUsageChanged = true;
         if (typeof d.message.content !== "string") {
           for (const block of d.message.content) {
             if (block.type === "tool_use") {
-              const call = toolCall(block.id, block.name);
+              const call = this.getOrCreateToolCall(block.id, block.name);
               call.input = block.input;
             }
           }
@@ -235,44 +298,47 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
       }
       case "permission/request": {
         const d = event.data as PermissionRequestData;
-        const view = permission(d.callId, d.toolName);
+        const view = this.getOrCreatePermission(d.callId, d.toolName);
         view.toolName = d.toolName;
         view.inputPreview = d.inputPreview;
         view.status = "pending";
-        entries.push({ kind: "permission-request", seq: event.seq, view });
+        this.entries.push({ kind: "permission-request", seq: event.seq, view });
+        deltaEntry = { kind: "permission-request", seq: event.seq, view: { ...view } };
         break;
       }
       case "permission/decision": {
         const d = event.data as PermissionDecisionData;
-        const view = permission(d.callId);
+        const view = this.getOrCreatePermission(d.callId);
         view.status = d.decision === "allow" ? "allowed" : "denied";
         view.decision = d.decision;
         view.auto = d.auto;
         view.source = d.source;
         if (d.matched !== undefined) view.matched = d.matched;
         if (d.reason !== undefined) view.reason = d.reason;
-        entries.push({ kind: "permission-decision", seq: event.seq, view });
-        const call = toolCalls.get(d.callId);
+        this.entries.push({ kind: "permission-decision", seq: event.seq, view });
+        deltaEntry = { kind: "permission-decision", seq: event.seq, view: { ...view } };
+        const call = this.toolCalls.get(d.callId);
         if (call) call.permissionStatus = view.status;
         break;
       }
       case "tool/started": {
         const d = event.data as ToolStartedData;
-        const view = toolCall(d.callId, d.toolName);
+        const view = this.getOrCreateToolCall(d.callId, d.toolName);
         view.input = d.input;
         view.status = "running";
-        entries.push({ kind: "tool-started", seq: event.seq, view });
+        this.entries.push({ kind: "tool-started", seq: event.seq, view });
+        deltaEntry = { kind: "tool-started", seq: event.seq, view: { ...view } };
         break;
       }
       case "tool/result": {
         const d = event.data as ToolResultData;
-        const view = toolCall(d.callId, d.toolName);
+        const view = this.getOrCreateToolCall(d.callId, d.toolName);
         view.result = d.content;
         view.isError = d.isError;
         view.durationMs = d.durationMs;
         view.origin = d.origin;
         // 仅在目标工具确为 agent 时关联子任务交付元数据，防止异常日志把子任务状态误挂到 bash 等工具上
-        const subEnd = d.toolName === "agent" ? subagentEndsByCallId.get(d.callId) : undefined;
+        const subEnd = d.toolName === "agent" ? this.subagentEndsByCallId.get(d.callId) : undefined;
         if (subEnd !== undefined) {
           if (subEnd.delivery !== undefined) view.delivery = subEnd.delivery;
           if (subEnd.terminalStopReason !== undefined) view.terminalStopReason = subEnd.terminalStopReason;
@@ -287,12 +353,14 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
           : subEnd?.delivery === "complete" ? "succeeded"
           : subEnd?.delivery === "empty" || subEnd?.delivery === "failed" ? "failed"
           : d.isError ? "failed" : "succeeded";
-        entries.push({ kind: "tool-result", seq: event.seq, view });
+        this.entries.push({ kind: "tool-result", seq: event.seq, view });
+        updatedToolCall = { ...view };
+        deltaEntry = { kind: "tool-result", seq: event.seq, view: updatedToolCall };
         break;
       }
       case "compaction/start": {
         const d = event.data as CompactionStartData;
-        compaction = {
+        this.compaction = {
           phase: "running",
           trigger: d.trigger,
           inputTokens: d.inputTokens,
@@ -300,79 +368,124 @@ export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
           estimatedTokens: d.estimatedTokens,
           waterline: d.threshold === 0 ? 0 : d.estimatedTokens / d.threshold,
         };
-        entries.push({ kind: "compaction-start", seq: event.seq, view: compaction });
+        deltaEntry = { kind: "compaction-start", seq: event.seq, view: this.compaction };
+        this.entries.push(deltaEntry);
+        compactionChanged = true;
         break;
       }
       case "compaction/end": {
         const d = event.data as CompactionEndData;
-        compaction = {
+        this.compaction = {
           phase: "completed",
-          trigger: compaction?.trigger ?? "token-limit",
-          inputTokens: compaction?.inputTokens ?? 0,
-          threshold: compaction?.threshold ?? 0,
-          estimatedTokens: compaction?.estimatedTokens ?? 0,
-          waterline: compaction?.waterline ?? 0,
+          trigger: this.compaction?.trigger ?? "token-limit",
+          inputTokens: this.compaction?.inputTokens ?? 0,
+          threshold: this.compaction?.threshold ?? 0,
+          estimatedTokens: this.compaction?.estimatedTokens ?? 0,
+          waterline: this.compaction?.waterline ?? 0,
           cutSeq: d.cutSeq,
           droppedMessages: d.droppedMessages,
           keptMessages: d.keptMessages,
         };
-        entries.push({ kind: "compaction-end", seq: event.seq, view: compaction });
+        deltaEntry = { kind: "compaction-end", seq: event.seq, view: this.compaction };
+        this.entries.push(deltaEntry);
+        compactionChanged = true;
         break;
       }
       case "subagent/started": {
-        entries.push({ kind: "subagent-started", seq: event.seq, data: event.data as SubagentStartedData });
+        deltaEntry = { kind: "subagent-started", seq: event.seq, data: event.data as SubagentStartedData };
+        this.entries.push(deltaEntry);
         break;
       }
       case "subagent/end": {
         const d = event.data as SubagentEndData;
-        addUsage(subagentUsage, { inputTokens: d.inputTokens, outputTokens: d.outputTokens });
+        addUsage(this.subagentUsage, { inputTokens: d.inputTokens, outputTokens: d.outputTokens });
+        tokenUsageChanged = true;
         if (d.callId !== undefined) {
-          subagentEndsByCallId.set(d.callId, d);
-          const call = toolCalls.get(d.callId);
+          this.subagentEndsByCallId.set(d.callId, d);
+          const call = this.toolCalls.get(d.callId);
           if (call !== undefined && (call.toolName === "agent" || call.toolName === "unknown")) {
             if (d.delivery !== undefined) call.delivery = d.delivery;
             if (d.terminalStopReason !== undefined) call.terminalStopReason = d.terminalStopReason;
             if (d.summaryTruncated !== undefined) call.summaryTruncated = d.summaryTruncated;
             call.subagentReason = d.reason;
+            if (call.result !== undefined) updatedToolCall = { ...call };
           }
         }
-        entries.push({ kind: "subagent-end", seq: event.seq, data: d });
+        deltaEntry = { kind: "subagent-end", seq: event.seq, data: d };
+        this.entries.push(deltaEntry);
         break;
       }
       case "turn/end": {
         const d = event.data as TurnEndData;
-        const notice = describeMainTurnNotice(d.reason, lastTurnAssistant);
-        lastTurnAssistant = undefined;
-        entries.push({ kind: "turn-end", seq: event.seq, data: d, ...(notice !== null ? { notice } : {}) });
+        const notice = describeMainTurnNotice(d.reason, this.lastTurnAssistant);
+        this.lastTurnAssistant = undefined;
+        this.releasePendingChunks();
+        deltaEntry = { kind: "turn-end", seq: event.seq, data: d, ...(notice !== null ? { notice } : {}) };
+        this.entries.push(deltaEntry);
         break;
       }
       case "agent/error": {
-        entries.push({ kind: "agent-error", seq: event.seq, data: event.data as AgentErrorData });
+        this.releasePendingChunks();
+        deltaEntry = { kind: "agent-error", seq: event.seq, data: event.data as AgentErrorData };
+        this.entries.push(deltaEntry);
         break;
       }
       default:
         break;
     }
+
+    return {
+      entries: deltaEntry !== undefined ? [deltaEntry] : [],
+      ...(tokenUsageChanged ? { tokenUsage: this.tokenUsageSnapshot() } : {}),
+      ...(compactionChanged && this.compaction !== undefined ? { compaction: { ...this.compaction } } : {}),
+      ...(updatedToolCall !== undefined ? { updatedToolCall } : {}),
+    };
   }
 
-  const total = {
-    inputTokens: mainUsage.inputTokens + subagentUsage.inputTokens,
-    outputTokens: mainUsage.outputTokens + subagentUsage.outputTokens,
-  };
+  /** 按需物化隔离快照：后续 apply() 的内部状态变更不会污染已返回的旧快照。 */
+  snapshot(): ViewModel {
+    const permCopies = new Map<string, PermissionView>();
+    for (const [id, view] of this.permissions) permCopies.set(id, { ...view });
+    const toolCopies = new Map<string, ToolCallView>();
+    for (const [id, view] of this.toolCalls) toolCopies.set(id, { ...view });
 
-  return {
-    ...(session !== undefined ? { session } : {}),
-    messages,
-    toolCalls: [...toolCalls.values()],
-    permissions: [...permissions.values()],
-    tokenUsage: {
-      main: usageSnapshot(mainUsage),
-      subagent: usageSnapshot(subagentUsage),
-      total,
-    },
-    ...(compaction !== undefined ? { compaction } : {}),
-    entries,
-  };
+    const materializeEntry = (entry: ViewModelEntry): ViewModelEntry => {
+      switch (entry.kind) {
+        case "permission-request":
+        case "permission-decision":
+          return { ...entry, view: permCopies.get(entry.view.callId) ?? { ...entry.view } };
+        case "tool-started":
+        case "tool-result":
+          return { ...entry, view: toolCopies.get(entry.view.callId) ?? { ...entry.view } };
+        default:
+          return entry;
+      }
+    };
+
+    const entries = this.entries.map(materializeEntry);
+    if (this.pendingChunkEntries.length > 0) entries.push(...this.pendingChunkEntries);
+
+    return {
+      ...(this.session !== undefined ? { session: { ...this.session } } : {}),
+      messages: [...this.messages],
+      toolCalls: [...toolCopies.values()],
+      permissions: [...permCopies.values()],
+      tokenUsage: this.tokenUsageSnapshot(),
+      ...(this.compaction !== undefined ? { compaction: { ...this.compaction } } : {}),
+      entries,
+    };
+  }
+}
+
+/** 纯函数构建器：同一事件数组必须得到逐字节同构的 ViewModel。 */
+export function buildViewModel(events: readonly EventEnvelope[]): ViewModel {
+  const preseededChunkSeqs = new Set<number>();
+  for (const event of events) {
+    if (event.type === "assistant/chunk") preseededChunkSeqs.add(event.seq);
+  }
+  const projector = new ViewModelProjector({ retainCompletedChunks: true, preseededChunkSeqs });
+  for (const event of events) projector.apply(event);
+  return projector.snapshot();
 }
 
 /**

@@ -20,7 +20,7 @@ import type { AskFn } from "../permissions/gate.ts";
 import type { ContentBlock } from "../core/types.ts";
 import { describeSubagentDelivery } from "./delivery-format.ts";
 import type { Renderer } from "./types.ts";
-import type { ToolCallView, ViewModel, ViewModelEntry } from "./view-model.ts";
+import type { CompactionView, TokenUsageView, ToolCallView, ViewModel, ViewModelDelta, ViewModelEntry } from "./view-model.ts";
 
 export interface TuiStartupView {
   model: string;
@@ -264,14 +264,21 @@ export class HistoryStreamComponent implements Component {
 /** 底部状态栏：模型 / token / 压缩水位 / trace 路径分两行，避免窄终端全部被截掉。 */
 export class StatusBarComponent implements Component {
   private startup?: TuiStartupView;
-  private viewModel?: ViewModel;
+  private tokenUsage: TokenUsageView | undefined;
+  private compaction: CompactionView | undefined;
 
   setStartup(startup: TuiStartupView): void {
     this.startup = startup;
   }
 
   update(viewModel: ViewModel): void {
-    this.viewModel = viewModel;
+    this.tokenUsage = viewModel.tokenUsage;
+    this.compaction = viewModel.compaction;
+  }
+
+  updateMetrics(tokenUsage?: TokenUsageView, compaction?: CompactionView): void {
+    if (tokenUsage !== undefined) this.tokenUsage = tokenUsage;
+    if (compaction !== undefined) this.compaction = compaction;
   }
 
   invalidate(): void {
@@ -280,8 +287,8 @@ export class StatusBarComponent implements Component {
 
   render(width: number): string[] {
     if (this.startup === undefined) return [];
-    const usage = this.viewModel?.tokenUsage.total;
-    const compaction = this.viewModel?.compaction;
+    const usage = this.tokenUsage?.total;
+    const compaction = this.compaction;
     const first =
       `${this.startup.model} · token ${usage?.inputTokens ?? 0}/${usage?.outputTokens ?? 0}` +
       (compaction === undefined ? "" : ` · 压缩 ${Math.round(compaction.waterline * 100)}%`);
@@ -388,6 +395,19 @@ export class ToolResultOverlayComponent implements Component, Focusable {
       previousIndex >= 0 ? previousIndex
       : this.calls.length === 0 ? 0
       : this.calls.length - 1;
+  }
+
+  /** 增量更新单条已有结果的调用，避免在纯文本 chunk 热路径全量过滤工具列表。 */
+  upsertCall(call: ToolCallView): void {
+    if (call.result === undefined) return;
+    const existingIndex = this.calls.findIndex((c) => c.callId === call.callId);
+    if (existingIndex >= 0) {
+      this.calls[existingIndex] = call;
+    } else {
+      const hadSelection = this.calls.length > 0;
+      this.calls.push(call);
+      if (!hadSelection) this.selectedIndex = 0;
+    }
   }
 
   open(): boolean {
@@ -532,6 +552,28 @@ export class TuiRenderer implements Renderer {
     this.status.update(viewModel);
     this.toolResultOverlay.update(viewModel.toolCalls);
     // 查看器打开时主 TUI 已暂停；新事件仍要刷新当前查看器。
+    if (this.toolResultViewer !== null) this.toolResultViewer.requestRender();
+    else this.tui.requestRender();
+  }
+
+  renderDelta(delta: ViewModelDelta): void {
+    let changed = false;
+    for (const entry of delta.entries) {
+      if (entry.seq > this.lastSeq) {
+        this.history.appendEntry(entry);
+        this.lastSeq = entry.seq;
+        changed = true;
+      }
+    }
+    if (delta.tokenUsage !== undefined || delta.compaction !== undefined) {
+      this.status.updateMetrics(delta.tokenUsage, delta.compaction);
+      changed = true;
+    }
+    if (delta.updatedToolCall !== undefined && delta.updatedToolCall.result !== undefined) {
+      this.toolResultOverlay.upsertCall(delta.updatedToolCall);
+      changed = true;
+    }
+    if (!changed) return;
     if (this.toolResultViewer !== null) this.toolResultViewer.requestRender();
     else this.tui.requestRender();
   }

@@ -128,6 +128,43 @@ describe("B1 护栏 · Layer 1：纯投影逐前缀等价与快照隔离", () =>
     expect(store.snapshot().permissions[0]?.status).toBe("allowed");
     expect(store.snapshot().toolCalls[0]?.status).toBe("succeeded");
   });
+
+  it("消息完成、中途取消与报错收尾后释放已结束 chunk，并兼容未实现 renderDelta 的旧渲染器", () => {
+    const deltaCalls: number[] = [];
+    const renderCalls: number[] = [];
+    const deltaRenderer: Renderer = {
+      prime() {},
+      render() { renderCalls.push(1); },
+      renderDelta(d) { deltaCalls.push(d.entries.length); },
+      ask: async () => false,
+    };
+    const store = new ViewModelStore(deltaRenderer);
+    store.append(chunk(1, { type: "text-delta", index: 0, text: "在途" }));
+    expect(store.snapshot().entries.filter((e) => e.kind === "assistant-chunk")).toHaveLength(1);
+    store.append(ev("assistant/message", {
+      message: { role: "assistant", content: "在途" },
+      usage: { inputTokens: 1, outputTokens: 1 }, stopReason: "end_turn", sourceEventSeqs: [1],
+    }, 2));
+    expect(store.snapshot().entries.filter((e) => e.kind === "assistant-chunk")).toHaveLength(0);
+    expect(store.snapshot().messages[0]?.streamed).toBe(true);
+    // 中途取消后释放
+    store.append(chunk(3, { type: "text-delta", index: 0, text: "中断前" }));
+    store.append(ev("turn/end", { reason: "aborted" }, 4));
+    expect(store.snapshot().entries.filter((e) => e.kind === "assistant-chunk")).toHaveLength(0);
+    // 报错后释放
+    store.append(chunk(5, { type: "text-delta", index: 0, text: "报错前" }));
+    store.append(ev("agent/error", { stage: "provider", message: "boom" }, 6));
+    expect(store.snapshot().entries.filter((e) => e.kind === "assistant-chunk")).toHaveLength(0);
+    expect(deltaCalls.length).toBe(6);
+    expect(renderCalls.length).toBe(0);
+
+    // 未实现 renderDelta 的旧 Renderer 自动回退 render(snapshot())
+    const legacySnaps: ViewModel[] = [];
+    const legacyStore = new ViewModelStore({ prime() {}, render(vm) { legacySnaps.push(vm); }, ask: async () => false });
+    legacyStore.append(chunk(1, { type: "text-delta", index: 0, text: "兼容" }));
+    expect(legacySnaps).toHaveLength(1);
+    expect(legacySnaps[0]!.entries.some((e) => e.kind === "assistant-chunk")).toBe(true);
+  });
 });
 
 describe("B1 护栏 · Layer 2：双 Renderer 实时交接、恢复与中途取消", () => {
