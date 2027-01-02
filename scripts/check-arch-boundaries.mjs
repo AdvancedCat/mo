@@ -35,9 +35,9 @@ export const LAYER_DEPENDENCY_POLICY = {
     fix: "改从 ../provider/types.ts、../tools/types.ts、../permissions/gate.ts 等抽象接口导入；具体实现通过装配层注入",
   },
   render: {
-    allowed: ["core/types.ts", "permissions/gate.ts"],
-    why: "渲染层只消费事件与只读类型派生视图模型，不能反向驱动内核循环或直接调用工具/模型（ADR-0002 / ADR-0009）",
-    fix: "仅从 ../core/types.ts 读取事件类型或从 ../permissions/gate.ts 读取审批契约；业务逻辑放回 core/ 或 cli.ts",
+    allowed: ["core/types.ts", "core/delivery.ts", "permissions/gate.ts"],
+    why: "渲染层只消费事件、只读类型与纯交付分类契约派生视图模型，不能反向驱动内核循环或直接调用工具/模型（ADR-0002 / ADR-0009 / ADR-0011）",
+    fix: "仅从 ../core/types.ts、纯分类契约 ../core/delivery.ts 或 ../permissions/gate.ts 导入；业务逻辑放回 core/ 或 cli.ts",
   },
   frontend: {
     allowed: ["core/types.ts", "core/event-log.ts", "render/*"],

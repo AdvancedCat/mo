@@ -107,6 +107,18 @@ describe("checkSourceFile 跨层依赖与内核输出拦截", () => {
     expect(violations).toHaveLength(1);
     expect(violations[0]?.message).toContain("tools/bash.ts");
   });
+
+  it("放行 render 依赖纯交付分类契约 core/delivery.ts，但阻断其他 core 运行时模块", () => {
+    const code = `
+      import { classifyTerminalAssistant } from "../core/delivery.ts";
+      import { runTurn } from "../core/loop.ts";
+      void classifyTerminalAssistant;
+      void runTurn;
+    `;
+    const violations = checkSourceFile("src/render/delivery-format.ts", code);
+    expect(violations).toHaveLength(1);
+    expect(violations[0]?.message).toContain("core/loop.ts");
+  });
 });
 
 describe("checkArchitecture 真实仓库基线", () => {

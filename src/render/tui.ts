@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { AskFn } from "../permissions/gate.ts";
 import type { ContentBlock } from "../core/types.ts";
+import { describeSubagentDelivery } from "./delivery-format.ts";
 import type { Renderer } from "./types.ts";
 import type { ToolCallView, ViewModel, ViewModelEntry } from "./view-model.ts";
 
@@ -165,7 +166,7 @@ export class HistoryStreamComponent implements Component {
         break;
       case "tool-result": {
         this.finishStream();
-        const mark = entry.view.isError === true ? "✗" : "✓";
+        const mark = toolCallMark(entry.view);
         this.appendLine(`${mark} ${entry.view.toolName} (${entry.view.durationMs ?? 0}ms)`);
         for (const line of toolResultLines(entry.view.result ?? "", entry.view.isError === true)) this.appendLine(line);
         break;
@@ -179,12 +180,21 @@ export class HistoryStreamComponent implements Component {
       case "subagent-started":
         this.appendLine(`↳ 子 agent 启动：${entry.data.model}`);
         break;
-      case "subagent-end":
-        this.appendLine(`↳ 子 agent 结束：${entry.data.reason}`);
+      case "subagent-end": {
+        const info = describeSubagentDelivery(entry.data);
+        if (info !== null) {
+          const tokens = entry.data.inputTokens + entry.data.outputTokens;
+          this.appendLine(`↳ 子 agent 结束：${info.icon} ${info.label}（${entry.data.modelCalls} 次调用 · ${tokens} tokens）`);
+          if (info.nextStep !== undefined) this.appendLine(`  下一步：${info.nextStep}`);
+        } else {
+          this.appendLine(`↳ 子 agent 结束：${entry.data.reason}`);
+        }
         break;
+      }
       case "turn-end":
         this.finishStream();
         this.appendLine(`— turn 结束：${entry.data.reason}`);
+        if (entry.notice !== undefined) this.appendLine(entry.notice.text);
         break;
       case "agent-error":
         this.finishStream();
@@ -403,7 +413,7 @@ export class ToolResultOverlayComponent implements Component, Focusable {
     const visibleLineCount = this.viewportHeight;
     this.firstLine = Math.min(this.firstLine, Math.max(0, resultLines.length - visibleLineCount));
     const visible = resultLines.slice(this.firstLine, this.firstLine + visibleLineCount);
-    const mark = call.isError === true ? "✗" : "✓";
+    const mark = toolCallMark(call);
     const title = `┌─ 工具结果 ${mark} ${call.toolName} · ${this.selectedIndex + 1}/${this.calls.length} · ${call.durationMs ?? 0}ms`;
     const position = `  行 ${this.firstLine + 1}-${this.firstLine + visible.length} / ${resultLines.length}`;
     const footer = "└─ ↑↓ 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · ←/→ 切换 · Esc 收起";
@@ -637,6 +647,13 @@ function contentText(content: string | ContentBlock[]): string {
     })
     .filter((text) => text !== "")
     .join("\n");
+}
+
+function toolCallMark(call: Pick<ToolCallView, "status" | "isError">): "✓" | "⚠" | "?" | "✗" {
+  if (call.status === "partial") return "⚠";
+  if (call.status === "unknown") return "?";
+  if (call.status === "failed" || call.status === "cancelled" || call.isError === true) return "✗";
+  return "✓";
 }
 
 function toolResultLines(result: string, isError: boolean): string[] {
